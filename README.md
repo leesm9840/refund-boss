@@ -29,6 +29,8 @@ And you leave knowing what an airline actually owes you.
 
 ## How Twilio powers it
 
+![Architecture](docs/architecture.png)
+
 ```
 caller ──▶ POST /voice ──▶ <Say> host intro + case ──▶ <Connect action=/next/{game}>
                                                          <ConversationRelay voice=desk voice url=wss://.../ws/{game}/1>
