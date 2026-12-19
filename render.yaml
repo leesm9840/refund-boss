@@ -1,0 +1,14 @@
+# Render Blueprint: free web service from the Dockerfile.
+# Secrets (TWILIO_AUTH_TOKEN, LLM_API_KEY, PUBLIC_HOST, GAME_NUMBER) are added in the Render dashboard, never in the repo.
+services:
+  - type: web
+    name: refund-boss
+    runtime: docker
+    plan: free
+    region: oregon
+    healthCheckPath: /healthz
+    envVars:
+      - key: PORT
+        value: "7860"
+      - key: MAX_CALLS_PER_HOUR
+        value: "6"
