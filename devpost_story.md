@@ -7,20 +7,20 @@ the rule's name and the exact amount. We wanted a phone call you would *want* to
 ## What it does
 
 Refund Boss is a phone game. You call, a game host reads you a case, and an airline agent picks up.
-She owes you money. She would rather give you a voucher.
+They owe you money. They would rather give you a voucher.
 
 - **Desk 1, Margo Reyes (Gatebound Airways):** dry, theatrical, proud of her voucher record. Beat her with EU 261/2004 or UK 261.
 - **Desk 2, Dale Brooks (Maple Northern):** warm and folksy, claims everything was "required for safety". Beat him with Canada's APPR.
 - **Desk 3, Priya Shah (Liberty Coast Air):** fast and corporate, pushes a 12-month travel credit. Beat her with the US DOT refund rule.
 
-Each agent has her own voice and tactic. Name the right rule and the right amount and she pays up, in character.
+Each agent has their own voice and tactic. Name the right rule and the right amount and they pay up, in character.
 Press 0 for a hint (costs points), 9 to skip. At the end you get a score and a spot on the live scoreboard.
 
 ## How we built it
 
 - **Twilio ConversationRelay** for the live call (speech in, Google voices out), one session per desk so each
-  character has her own voice. **handoffData** ends a desk; the `<Connect action>` webhook scores it and starts the
-  next desk. **DTMF** for hints and skips, **interruptions** are passed to the character so she reacts.
+  character has their own voice. **handoffData** ends a desk; the `<Connect action>` webhook scores it and starts the
+  next desk. **DTMF** for hints and skips, **interruptions** are passed to the character so they react.
 - **A deterministic referee.** The characters are an LLM, but the model never decides who wins. Every claim goes to
   `check_claim`, built on a rules engine that encodes EU 261/2004 (with the CJEU Sturgeon 3-hour rule), UK 261,
   Canada's APPR (SOR/2019-150) and US DOT 14 CFR 260. The character may only concede on `correct`.
