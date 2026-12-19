@@ -228,6 +228,7 @@ class Play:
 
 def spoken(text: str) -> str:
     import re
+    text = text.replace("→", " to ")
     return re.sub(r"\s+", " ", re.sub(r"\([^)]*\)|\[[^\]]*\]|[*_#`]", "", text)).strip()
 
 
