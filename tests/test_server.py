@@ -151,6 +151,7 @@ def test_ring_needs_the_pin(c, monkeypatch):
 
 def test_the_robot_caller_wins_all_three_desks(c, monkeypatch):
     monkeypatch.setenv("RING_TO", "+15551112222")
+    monkeypatch.setattr(server, "ROBOT_WAIT", 0.05)
     _, gid = dial(c)
     g = server.GAMES[gid]
     with c.websocket_connect("/robot") as bot:
@@ -182,3 +183,16 @@ def test_only_one_robot_at_a_time(c, monkeypatch):
     assert c.post("/ring", data={"pin": "482915", "who": "robot"}).status_code == 200
     assert c.post("/ring", data={"pin": "482915", "who": "robot"}).status_code == 409
     assert len(made) == 1
+
+
+def test_the_robot_lets_the_agent_finish(c, monkeypatch):
+    monkeypatch.setenv("RING_TO", "+15551112222")
+    monkeypatch.setattr(server, "ROBOT_WAIT", 0.2)
+    _, gid = dial(c)
+    said = []
+    monkeypatch.setattr(server, "robot_line", lambda play, n: said.append(n) or f"line {n}")
+    with c.websocket_connect("/robot") as bot, c.websocket_connect(f"/ws/{gid}/1"):
+        for part in ("Well.", "Look.", "I can offer a voucher."):
+            bot.send_text(json.dumps({"type": "prompt", "voicePrompt": part, "last": True}))
+        assert json.loads(bot.receive_text())["token"] == "line 0"
+    assert said == [0]

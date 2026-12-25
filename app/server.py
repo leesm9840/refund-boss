@@ -387,12 +387,12 @@ RULE_SAID = {"EU261": "EU 261", "UK261": "UK 261", "CA_APPR": "the Air Passenger
 
 
 def robot_line(play, turn: int) -> str:
-    """What the robot says next: small talk, a mistake, the right rule, then the winning claim. At desk 3 it interrupts less."""
+    """What the robot says next: small talk, a mistake, the right rule, then the winning claim. """
     f = winning(play.case)
     rule = RULE_SAID[f.regime]
     win = f"Under {rule}, I want a full refund. Not a credit." if f.kind == "refund" else f"Under {rule}, you owe me {money(f)}."
     script = {1: ["Hi Margo. I don't have it with me, but you owe me money.", "A voucher? No. I want one hundred euros under E U 261.", win],
-              2: ["Hi Dale. It was crew scheduling, not safety.", f"I looked it up. It's {rule}.", win],
+              2: ["Hi Dale. It was crew scheduling, not safety.", f"Hang on, Dale. I looked it up. It's {rule}.", win],
               3: ["I want my money back.", win]}[play.desk.level]
     return script[min(turn, len(script) - 1)]
 
@@ -405,29 +405,46 @@ async def robot(request: Request):
                 f"transcriptionProvider=\"Deepgram\" speechModel=\"nova-3-general\" interruptible=\"none\" /></Connect>")
 
 
+ROBOT_WAIT = 1.7        # seconds of quiet before the robot answers: an agent pauses between sentences
+
+
 @app.websocket("/robot")
 async def robot_ws(websocket: WebSocket):
     if not _valid_ws(websocket):
         await websocket.close(code=1008)
         return
     await websocket.accept()
-    cid, turns = _caller_id(os.environ.get("RING_TO", "")), {}
+    cid, turns, waiting = _caller_id(os.environ.get("RING_TO", "")), {}, None
+
+    def playing():
+        g = next((x for x in reversed(list(GAMES.values())) if x["cid"] == cid and not x["over"]), None)
+        play = g and g["open"] and g["plays"][g["open"]]        # nobody at the desk: the host is talking
+        return play if play and not play.over else None
+
+    async def answer(level: int):
+        # At desk 2 its second line cuts in on purpose, so every rehearsal also tests an interruption.
+        await asyncio.sleep(0 if (level, turns.get(level, 0)) == (2, 1) else ROBOT_WAIT)
+        play = playing()
+        if play and play.desk.level == level:
+            n = turns.get(level, 0)
+            turns[level] = n + 1
+            await websocket.send_text(json.dumps({"type": "text", "token": robot_line(play, n), "last": True}))
+
     try:
         while True:
             msg = json.loads(await websocket.receive_text())
-            if msg.get("type") != "prompt" or not msg.get("last", True):
+            play = playing()
+            if msg.get("type") != "prompt" or not play:
                 continue
-            g = next((x for x in reversed(list(GAMES.values())) if x["cid"] == cid and not x["over"]), None)
-            if not g or not g["open"]:      # the host is talking
-                continue
-            play = g["plays"][g["open"]]
-            if play.over:
-                continue
-            n = turns.get(g["open"], 0)
-            turns[g["open"]] = n + 1
-            await websocket.send_text(json.dumps({"type": "text", "token": robot_line(play, n), "last": True}))
+            if waiting and not waiting.done():      # the agent is still talking
+                waiting.cancel()
+            if msg.get("last", True):
+                waiting = asyncio.create_task(answer(play.desk.level))
     except WebSocketDisconnect:
         pass
+    finally:
+        if waiting:
+            waiting.cancel()
 
 
 # ---------- the live board ----------
