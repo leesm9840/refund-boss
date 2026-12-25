@@ -246,6 +246,7 @@ class Play:
     regime: str = ""                            # the right rule, once the caller has named it
     offering: bool = False                      # the agent has asked "final answer?"
     mood: int = 0
+    improvised: bool = False                    # the last line came from the model, not from the script
     log: list = field(default_factory=list)     # referee decisions, for the live board (never the caller's words)
     messages: list = field(default_factory=list)
     notes: list = field(default_factory=list)   # things that happened between turns (hint, interruption)
@@ -359,6 +360,7 @@ class Play:
         self.notes = []
         self.messages.append({"role": "user", "content": f"{said}\n[Referee: {order} Your mood: {MOODS[self.mood]}.{extra}]"})
         out: list[str] = []
+        self.improvised = False
         try:
             for s in sentences(self.llm(self.system, self.messages)):
                 s = spoken(s)
@@ -367,11 +369,12 @@ class Play:
                 if self._off_script(s, key, said):
                     break
                 out.append(s)
+                self.improvised = True
                 yield s
                 if len(" ".join(out).split()) > 45:
                     break
         except Exception as e:  # rate limit, timeout, network: the written line keeps the call going
-            print("actor failed:", type(e).__name__, str(e)[:120])
+            print("actor failed:", type(e).__name__, str(e)[:200], flush=True)
         if not out:
             out.append(self.written(key))
             yield out[0]

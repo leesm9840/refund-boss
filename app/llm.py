@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import time
+from functools import lru_cache
 from typing import Callable, Iterator
 
 
@@ -18,39 +21,82 @@ def anthropic_llm(model: str | None = None) -> Callable:
     return call
 
 
-def openai_compat_llm(model: str | None = None) -> Callable:
-    """Any OpenAI-compatible chat API (e.g. Groq's free tier): LLM_API_KEY, optional LLM_BASE_URL and LLM_MODEL."""
+RESTING: dict[tuple, float] = {}        # (service, model): do not ask before this time
+
+
+def providers() -> list[dict]:
+    """The models to try, best first. Free tiers cap requests per model per day, so several models share the work.
+    LLM_API_KEY, LLM_BASE_URL and LLM_MODELS describe the first service (default Groq); LLM2_* an optional second one."""
+    groq = "openai/gpt-oss-120b,qwen/qwen3.8-27b,openai/gpt-oss-20b"
+    out = []
+    for p, base, models in (("LLM_", "https://api.groq.com/openai/v1", groq), ("LLM2_", "", "")):
+        key, base = os.environ.get(p + "API_KEY"), os.environ.get(p + "BASE_URL", base).rstrip("/")
+        for m in (os.environ.get(p + "MODELS", models)).split(","):
+            if key and base and m.strip():
+                out.append({"key": key, "base": base, "model": m.strip()})
+    return out
+
+
+def openai_compat_llm(model: str | None = None, transport=None) -> Callable:
+    """OpenAI-compatible chat APIs, tried in order. A model that says "too many requests" rests for as long as it asks,
+    so the next turns do not waste time on it: a live caller must not hear a pause. If every model is resting, the game
+    speaks the character's written line."""
     import httpx
-    base = os.environ.get("LLM_BASE_URL", "https://api.groq.com/openai/v1").rstrip("/")
-    key = os.environ["LLM_API_KEY"]
-    model = model or os.environ.get("LLM_MODEL", "openai/gpt-oss-120b")
-    fallback = os.environ.get("LLM_FALLBACK_MODEL", "openai/gpt-oss-20b")
-    client = httpx.Client(timeout=httpx.Timeout(3.5, connect=2.5), headers={"Authorization": "Bearer " + key})
+    chain = [p for p in providers() if model in (None, p["model"])]
+    client = httpx.Client(timeout=httpx.Timeout(3.5, connect=2.5), transport=transport,
+                          limits=httpx.Limits(keepalive_expiry=120))
 
     def call(system, messages) -> Iterator[str]:
-        # Free tiers cap requests per model. On an error switch to the second model at once: a live caller must
-        # not hear a pause. If that fails too, the game speaks the character's written line.
-        models = [model] + ([fallback] if fallback and fallback != model else [])
-        for i, m in enumerate(models):
-            body = {"model": m, "stream": True, "max_tokens": 400, "temperature": 0.7,
+        why = []
+        for p in chain:
+            who, name = (p["base"], p["model"]), p["model"].split("/")[-1]
+            if RESTING.get(who, 0) > time.time():
+                why.append(f"{name} resting")
+                continue
+            body = {"model": p["model"], "stream": True, "max_tokens": 400, "temperature": 0.7,
                     "messages": [{"role": "system", "content": system}, *messages]}
-            if "gpt-oss" in m:  # reasoning model: keep thinking short so the voice answers fast
+            if "gpt-oss" in p["model"]:  # reasoning models: little or no thinking, so the voice answers fast
                 body["reasoning_effort"] = "low"
-            with client.stream("POST", base + "/chat/completions", json=body) as r:
-                if r.status_code >= 400:
-                    r.read()
-                    if i < len(models) - 1:
+            elif "qwen3" in p["model"]:
+                body["reasoning_effort"] = "none"
+            spoke = False
+            try:
+                with client.stream("POST", p["base"] + "/chat/completions", json=body,
+                                   headers={"Authorization": "Bearer " + p["key"]}) as r:
+                    if r.status_code >= 400:
+                        r.read()
+                        why.append(f"{name} {r.status_code}{_limit(r.text)}")
+                        try:
+                            pause = float(r.headers.get("retry-after", 30))
+                        except ValueError:
+                            pause = 30
+                        RESTING[who] = time.time() + (min(pause, 3600) if r.status_code == 429 else 60)
                         continue
-                    raise RuntimeError(f"model API {r.status_code}")
-                for line in r.iter_lines():
-                    if not line.startswith("data:") or line.strip() == "data: [DONE]":
-                        continue
-                    d = json.loads(line[5:])
-                    text = ((d.get("choices") or [{}])[0].get("delta") or {}).get("content")
-                    if text:
-                        yield text
-                return
+                    for line in r.iter_lines():
+                        if not line.startswith("data:") or line.strip() == "data: [DONE]":
+                            continue
+                        d = json.loads(line[5:])
+                        text = ((d.get("choices") or [{}])[0].get("delta") or {}).get("content")
+                        if text:
+                            spoke = True
+                            yield text
+                if spoke:
+                    print("actor:", name, flush=True)
+                    return
+                why.append(f"{name} said nothing")
+            except httpx.HTTPError as e:
+                if spoke:       # half a line is out already: do not start another model's line on top of it
+                    return
+                why.append(f"{name} {type(e).__name__}")
+                RESTING[who] = time.time() + 20
+        raise RuntimeError("; ".join(why) or "no model")
     return call
+
+
+def _limit(text: str) -> str:
+    """Which limit was hit, e.g. " (requests per day)". Never the rest of the message: it can name the account."""
+    m = re.search(r"\b(requests|tokens) per (minute|day|hour)\b", text)
+    return f" ({m[0]})" if m else ""
 
 
 def written_only() -> Callable:
@@ -60,6 +106,7 @@ def written_only() -> Callable:
     return call
 
 
+@lru_cache
 def default_llm(model: str | None = None) -> Callable:
     if os.environ.get("LLM_API_KEY"):
         return openai_compat_llm(model)

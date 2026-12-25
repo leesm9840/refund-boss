@@ -33,10 +33,11 @@ Three things follow from that order:
 
 - **Fair.** An amount without a rule never wins, and nothing the model says can win or lose a desk.
 - **Fast.** One model call per turn instead of two (no tool round trip), and speech starts at the first full sentence.
-  The live board shows the median time from the caller's words to that sentence.
+  The live board shows the median time from the caller's words to that sentence, for improvised lines only.
 - **Never stuck.** Each sentence is checked before it is spoken. If the actor gives in without the referee, leaks the
   answer, or the model is slow or rate limited, the character's own written line is spoken instead. With no model key
-  at all the whole game still plays.
+  at all the whole game still plays. Before that, a chain of models takes over from one another: one that says
+  "too many requests" rests for as long as it asks, and the next one speaks.
 
 ## How Twilio powers it
 
@@ -59,7 +60,7 @@ Returning callers are matched by a salted hash that is lost when the server rest
 
 ```bash
 pip install -r requirements.txt
-python -m pytest -q                 # 54 tests: listening, referee, a misbehaving actor, whole calls
+python -m pytest -q                 # 57 tests: listening, referee, a misbehaving actor, whole calls
 python -m app.play                  # play in the terminal (works without any key); --auto for a scripted run
 export LLM_API_KEY=...              # Groq key (default openai/gpt-oss-120b), or ANTHROPIC_API_KEY: the characters improvise
 ```

@@ -156,7 +156,7 @@ async def voice(request: Request):
     known = KNOWN.setdefault(cid or uuid.uuid4().hex, {"calls": 0, "best": 0, "met": {}, "seat": random.choice(SEATS)})
     gid = uuid.uuid4().hex[:12]
     GAMES[gid] = {"plays": {}, "scores": {}, "seat": known["seat"], "level": 1, "at": time.time(), "over": False,
-                  "cid": cid, "open": 0,
+                  "cid": cid, "open": 0, "robot": bool(cid) and time.time() < ROBOT["until"] and cid == ROBOT["cid"],
                   "known": {**known, "met": dict(known["met"])}, "ref": known}
     known["calls"] += 1
     intro = INTRO_AGAIN.format(seat=known["seat"], best=known["best"]) if known["best"] else INTRO
@@ -202,7 +202,8 @@ async def next_desk(gid: str, request: Request):
     total, cleared = sum(g["scores"].values()), sum(1 for v in g["scores"].values() if v)
     g["over"] = True
     g["ref"]["best"] = max(g["ref"]["best"], total)
-    BOARD.append({"name": f"Passenger {g['seat']}", "score": total, "desks": cleared, "at": time.time()})
+    if not g["robot"]:      # rehearsals do not take a place from real players
+        BOARD.append({"name": f"Passenger {g['seat']}", "score": total, "desks": cleared, "at": time.time()})
     rank = 1 + sum(1 for b in _today() if b["score"] > total)
     out += _say(f"Game over. You cleared {cleared} of {len(DESKS)} desks for {total} points. "
                 f"You are Passenger {g['seat']}, number {rank} on today's board. "
@@ -257,11 +258,14 @@ async def ws(websocket: WebSocket, gid: str, level: int):
         parts: list[str] = []
         while (s := await out.get()) is not None:
             if not parts:
-                FIRST_WORDS.append(int((time.time() - at) * 1000))
+                first = int((time.time() - at) * 1000)
             parts.append(s)
             if not play.over and mine == epoch:
                 await text(s + " ", False)
         await job
+        if play.improvised:     # written lines are instant: counting them would flatter the median
+            FIRST_WORDS.append(first)
+        print(f"desk {level}: {first} ms, {'improvised' if play.improvised else 'written line'}", flush=True)
         if play.over:   # the last line is spoken by <Say> after the session ends, so it is never cut off
             await end("won" if play.won else "settled", " ".join(parts))
         elif mine == epoch:
@@ -338,6 +342,7 @@ async def ws(websocket: WebSocket, gid: str, level: int):
 
 # ---------- the game calls the owner (one fixed number, PIN) ----------
 
+ROBOT = {"until": 0.0, "cid": ""}         # the call that the robot caller has just been told to make
 RING_TRIES: list[float] = []
 
 
@@ -363,6 +368,8 @@ async def ring(pin: str = Form(""), who: str = Form("me")):
     # The robot dials the public number like anyone else, showing the owner's verified phone as caller ID.
     call = dict(to=game, from_=owner, url=f"https://{HOST}/robot", record=True, recording_channels="dual", time_limit=600) \
         if who == "robot" else dict(to=owner, from_=game, url=f"https://{HOST}/voice", time_limit=900)
+    if who == "robot":
+        ROBOT.update(until=time.time() + 60, cid=_caller_id(owner))
     try:
         await asyncio.to_thread(lambda: client.calls.create(**call))
     except Exception as e:
