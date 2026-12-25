@@ -1,45 +1,60 @@
 """Phone server for Refund Boss (Twilio ConversationRelay).
 
-  POST /voice                 caller dials the game number: intro, then desk 1
-  POST /desk/{gid}/{level}    TwiML for one desk (ConversationRelay, the desk's own voice)
-  POST /next/{gid}            <Connect action>: the desk ended (won / skipped / hung up) -> next desk or results
-  WS   /ws/{gid}/{level}      ConversationRelay messages (setup, prompt, dtmf, interrupt)
-  GET  /                      scoreboard (web), GET /healthz
+  POST /voice              a caller dials the game number: host intro, then desk 1
+  POST /next/{gid}         <Connect action>: the desk ended (won / settled / skipped / timeout) -> next desk or results
+  WS   /ws/{gid}/{level}   ConversationRelay messages (setup, prompt, dtmf, interrupt)
+  GET  /                   live board (web), GET /state its data, GET /healthz
+  GET  /ring, POST /ring   the owner's phone is called by the game (PIN, one fixed number)
 
 Keypad during a desk: 0 = hint (costs points), 9 = skip this desk.
-Environment (set by the user, never committed): LLM_API_KEY or ANTHROPIC_API_KEY, TWILIO_AUTH_TOKEN,
-PUBLIC_HOST, VALIDATE_SIGNATURE (default 1), MAX_CALLS_PER_HOUR.
+Environment (typed by the owner, never committed): TWILIO_AUTH_TOKEN, PUBLIC_HOST, GAME_NUMBER,
+LLM_API_KEY or ANTHROPIC_API_KEY, and for /ring TWILIO_ACCOUNT_SID, RING_PIN, RING_TO.
 """
 from __future__ import annotations
 
 import asyncio
+import datetime as dt
+import hashlib
+import hmac
 import html
 import json
 import os
 import random
+import statistics
 import time
 import uuid
+from pathlib import Path
 from xml.sax.saxutils import escape, quoteattr
 
-from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Form, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, Response
 
-from app.game import DESKS, new_play, story, winning
+from app.game import DESKS, HINT, MISS, lesson, money, new_play, story, winning
 from app.llm import default_llm
 
 app = FastAPI()
-HOST = os.environ.get("PUBLIC_HOST", "localhost:8000")
-HOST_VOICE = "Google.en-US-Journey-O"
+HOST = os.environ.get("PUBLIC_HOST", "localhost:8000").removeprefix("https://").strip("/")
+HOST_VOICE = "Google.en-US-Chirp3-HD-Charon"
 LLM_FACTORY = default_llm
-GAMES: dict[str, dict] = {}            # gid -> {"from", "plays": {level: Play}, "scores": {level: int}}
-BOARD: list[dict] = []                 # finished games: {"name", "score", "desks", "at"}
+GAMES: dict[str, dict] = {}
+BOARD: list[dict] = []                      # finished games: {"name", "score", "desks", "at"}
 CALLS: dict[str, list[float]] = {}
+KNOWN: dict[str, dict] = {}                 # returning callers, by salted hash: {"calls", "best", "met"}
+FIRST_WORDS: list[int] = []                 # ms from the caller's words to the agent's first sentence
+SALT = os.urandom(16)
 MAX_CALLS_PER_HOUR = int(os.environ.get("MAX_CALLS_PER_HOUR", "6"))
+MAX_CALLS_PER_DAY = int(os.environ.get("MAX_CALLS_PER_DAY", "60"))      # all callers together: protects the balance
+DESK_SECONDS = int(os.environ.get("DESK_SECONDS", "210"))
+QUIET_SECONDS = float(os.environ.get("QUIET_SECONDS", "18"))
 SEATS = [f"{r}{c}" for r in range(1, 40) for c in "ABCDEF"]
+# Words speech-to-text would otherwise mangle.
+STT_HINTS = ("EU 261,UK 261,regulation 261,two six one,APPR,Air Passenger Protection Regulations,DOT rule,"
+             "Department of Transportation,refund,voucher,euros,pounds,Canadian dollars,overbooked,crew scheduling")
 
-INTRO = ("Welcome to Refund Boss. Three airline agents stand between you and your money. "
-         "Each one owes you something, but only pays if you name the right passenger rule and the right amount. "
-         "Press zero for a hint, it costs points. Press nine to skip a desk. Here is your first case.")
+INTRO = ("Welcome to Refund Boss. Three airline agents owe you money, and they would rather give you a voucher. "
+         "To beat one, name the right passenger rule and what it pays. "
+         "Stuck? Press zero for a hint. Press nine to skip. ")
+INTRO_AGAIN = "Welcome back to Refund Boss, Passenger {seat}. Your best is {best} points. They remember you. "
 
 
 def _xml(body: str) -> Response:
@@ -50,42 +65,79 @@ def _say(text: str, voice: str = HOST_VOICE) -> str:
     return f"<Say voice={quoteattr(voice)}>{escape(text)}</Say>"
 
 
-async def _valid(request: Request) -> bool:
+def _signature_ok(url: str, form: dict, signature: str) -> bool:
     if os.environ.get("VALIDATE_SIGNATURE", "1") == "0":
         return True
     from twilio.request_validator import RequestValidator
-    form = dict(await request.form())
+    return RequestValidator(os.environ.get("TWILIO_AUTH_TOKEN", "")).validate(url, form, signature)
+
+
+async def _valid(request: Request) -> bool:
     url = f"https://{HOST}{request.url.path}" + (f"?{request.url.query}" if request.url.query else "")
-    return RequestValidator(os.environ["TWILIO_AUTH_TOKEN"]).validate(url, form, request.headers.get("X-Twilio-Signature", ""))
+    return _signature_ok(url, dict(await request.form()), request.headers.get("X-Twilio-Signature", ""))
 
 
 def _valid_ws(ws: WebSocket) -> bool:
-    if os.environ.get("VALIDATE_SIGNATURE", "1") == "0":
-        return True
-    from twilio.request_validator import RequestValidator
-    url = f"wss://{HOST}{ws.url.path}" + (f"?{ws.url.query}" if ws.url.query else "")
-    return RequestValidator(os.environ["TWILIO_AUTH_TOKEN"]).validate(url, {}, ws.headers.get("x-twilio-signature", ""))
+    return _signature_ok(f"wss://{HOST}{ws.url.path}", {}, ws.headers.get("x-twilio-signature", ""))
 
 
-def _rate_ok(number: str) -> bool:
+def _caller_id(number: str) -> str:
+    return hashlib.sha256(SALT + number.encode()).hexdigest()[:16] if number else ""
+
+
+def _rate_ok(cid: str) -> bool:
     now = time.time()
-    recent = [t for t in CALLS.get(number, []) if now - t < 3600]
-    CALLS[number] = recent + [now]
-    return len(recent) < MAX_CALLS_PER_HOUR
+    for k in [k for k, v in CALLS.items() if now - v[-1] > 86400]:
+        del CALLS[k]
+    if sum(1 for v in CALLS.values() for t in v if now - t < 86400) >= MAX_CALLS_PER_DAY:
+        return False
+    recent = [t for t in CALLS.get(cid, []) if now - t < 86400]
+    if sum(1 for t in recent if now - t < 3600) >= MAX_CALLS_PER_HOUR:
+        return False
+    CALLS[cid] = recent + [now]
+    return True
+
+
+def _tidy() -> None:
+    old = time.time() - 7200
+    for gid in [k for k, g in GAMES.items() if g["at"] < old]:
+        del GAMES[gid]
+    del BOARD[:-500], FIRST_WORDS[:-200]
+
+
+def _memory(g: dict, level: int) -> str:
+    """What the next agent has heard: from the last desk, and from earlier calls."""
+    bits = []
+    if level in g["known"]["met"]:
+        bits.append("You have spoken to this caller on an earlier call and you remember the voice." +
+                    (" They beat you then, and it still stings." if g["known"]["met"][level] else " They left without their money."))
+    last = g["plays"].get(level - 1)
+    if last:
+        who = last.desk.agent.split()[0]
+        bits.append(f"{who} at {last.desk.airline} just messaged you about this caller: " +
+                    ("'Careful, this one knows the rules.'" if last.won else "'Took my voucher, easy one.'" if last.settled
+                     else "'Gave up on me. You will be fine.'"))
+    return " ".join(bits)
 
 
 def desk_twiml(gid: str, level: int) -> str:
-    d = DESKS[level - 1]
-    play = GAMES[gid]["plays"].get(level) or new_play(level, LLM_FACTORY())
-    GAMES[gid]["plays"][level] = play
+    g, d = GAMES[gid], DESKS[level - 1]
+    if level not in g["plays"]:
+        # Everyone gets the same case on their first call of the day, so the board is fair.
+        rng = random.Random(f"{dt.date.today()}-{level}-{g['known']['calls']}")
+        g["plays"][level] = new_play(level, LLM_FACTORY(), rng, _memory(g, level))
+    play = g["plays"][level]
+    greeting = d.again if level in g["known"]["met"] else d.greeting
     url = f"wss://{HOST}/ws/{gid}/{level}"
     return (_say(f"Desk {level}. {d.airline}. {story(play.case)}")
             + f"<Connect action={quoteattr(f'https://{HOST}/next/{gid}')}>"
-              f"<ConversationRelay url={quoteattr(url)} welcomeGreeting={quoteattr(d.greeting)} ttsProvider=\"Google\" "
-              f"voice=\"{d.voice}\" interruptible=\"true\" dtmfDetection=\"true\" /></Connect>")
+              f"<ConversationRelay url={quoteattr(url)} welcomeGreeting={quoteattr(greeting)} ttsProvider=\"Google\" "
+              f"voice={quoteattr(d.voice)} transcriptionProvider=\"Deepgram\" speechModel=\"nova-3-general\" "
+              f"hints={quoteattr(STT_HINTS)} interruptible=\"any\" ignoreBackchannel=\"true\" dtmfDetection=\"true\" "
+              f"reportInputDuringAgentSpeech=\"dtmf\" /></Connect>")
 
 
-@app.get("/healthz")
+@app.api_route("/healthz", methods=["GET", "HEAD"])
 async def healthz():
     return {"ok": True, "games": len(GAMES)}
 
@@ -95,19 +147,18 @@ async def voice(request: Request):
     if not await _valid(request):
         return Response(status_code=403)
     form = await request.form()
-    caller = str(form.get("From", ""))
-    if caller and not _rate_ok(caller):
-        return _xml(_say("Refund Boss is resting. Please try again in an hour.") + "<Hangup/>")
-    gid = uuid.uuid4().hex[:10]
-    GAMES[gid] = {"from": caller, "plays": {}, "scores": {}, "seat": random.choice(SEATS), "level": 1}
-    return _xml(_say(INTRO) + desk_twiml(gid, 1))
-
-
-@app.post("/desk/{gid}/{level}")
-async def desk(gid: str, level: int, request: Request):
-    if not await _valid(request) or gid not in GAMES or not 1 <= level <= len(DESKS):
-        return Response(status_code=403)
-    return _xml(desk_twiml(gid, level))
+    outbound = str(form.get("Direction", "")).startswith("outbound")
+    cid = _caller_id(str(form.get("To" if outbound else "From", "")))
+    if not _rate_ok(cid):
+        return _xml(_say("Refund Boss is off shift. The agents need a rest. Please try again later.") + "<Hangup/>")
+    _tidy()
+    known = KNOWN.setdefault(cid or uuid.uuid4().hex, {"calls": 0, "best": 0, "met": {}, "seat": random.choice(SEATS)})
+    gid = uuid.uuid4().hex[:12]
+    GAMES[gid] = {"plays": {}, "scores": {}, "seat": known["seat"], "level": 1, "at": time.time(), "over": False,
+                  "known": {**known, "met": dict(known["met"])}, "ref": known}
+    known["calls"] += 1
+    intro = INTRO_AGAIN.format(seat=known["seat"], best=known["best"]) if known["best"] else INTRO
+    return _xml(_say(intro) + desk_twiml(gid, 1))
 
 
 @app.post("/next/{gid}")
@@ -116,33 +167,45 @@ async def next_desk(gid: str, request: Request):
     if not await _valid(request) or gid not in GAMES:
         return Response(status_code=403)
     form = await request.form()
-    data = json.loads(form.get("HandoffData") or "{}")
     g = GAMES[gid]
-    level = int(data.get("level", g["level"]))
+    try:
+        data = json.loads(form.get("HandoffData") or "{}")
+    except ValueError:
+        data = {}
+    level = g["level"]
     play = g["plays"].get(level)
-    if not data:  # caller hung up or the session failed: nothing more to play
+    if not play or g["over"]:
         return _xml("<Hangup/>")
-    out = ""
-    if data.get("reason") == "won" and play:
-        g["scores"][level] = play.score()
-        out += _say(data.get("say", "Fine. You win."), "Google." + play.desk.voice)
-        out += _say(f"Desk cleared. {g['scores'][level]} points.")
+    if not data:
+        g["over"] = str(form.get("CallStatus", "")) == "completed"
+        if g["over"] or g.get("retried") == level:  # the caller hung up, or the line failed twice
+            g["over"] = True
+            return _xml("<Hangup/>")
+        g["retried"] = level                        # the session dropped: put the caller back at the same desk
+        return _xml(_say("The line dropped. Typical. Let me put you back through.") + desk_twiml(gid, level))
+    g["ref"]["met"][level] = play.won
+    pts = g["scores"][level] = play.score()
+    voice_name = "Google." + play.desk.voice
+    if play.won:
+        out = _say(data.get("say") or play.written("correct"), voice_name) + _say(f"Desk cleared. {pts} points. {lesson(play.case)}")
+    elif play.settled:
+        out = _say(data.get("say") or play.written("settled"), voice_name) + \
+            _say(f"You took the offer. You were owed {money(winning(play.case))}. {lesson(play.case)}")
     else:
-        g["scores"][level] = 0
-        f = winning(play.case) if play else None
-        if f:
-            what = "a full refund" if f.kind == "refund" else f"{f.amount:g} {dict(EUR='euros', GBP='pounds', CAD='Canadian dollars').get(f.currency, f.currency)}"
-            out += _say(f"Skipped. For the record, that passenger was owed {what}.")
+        why = {"timeout": "Time is up at this desk.", "silent": "We lost you there."}.get(data.get("reason"), "Skipped.")
+        out = _say(f"{why} You were owed {money(winning(play.case))}. {lesson(play.case)}")
     if level < len(DESKS):
         g["level"] = level + 1
         return _xml(out + desk_twiml(gid, level + 1))
-    total = sum(g["scores"].values())
-    cleared = sum(1 for v in g["scores"].values() if v)
+    total, cleared = sum(g["scores"].values()), sum(1 for v in g["scores"].values() if v)
+    g["over"] = True
+    g["ref"]["best"] = max(g["ref"]["best"], total)
     BOARD.append({"name": f"Passenger {g['seat']}", "score": total, "desks": cleared, "at": time.time()})
-    rank = 1 + sum(1 for b in BOARD if b["score"] > total)
+    rank = 1 + sum(1 for b in _today() if b["score"] > total)
     out += _say(f"Game over. You cleared {cleared} of {len(DESKS)} desks for {total} points. "
                 f"You are Passenger {g['seat']}, number {rank} on today's board. "
-                "Remember: airlines owe you more than a voucher. Thanks for playing Refund Boss.")
+                "A real airline can argue bad weather or a strike, so always ask for the cause in writing. "
+                "And never take the first voucher. Call again tomorrow for new cases.")
     return _xml(out + "<Hangup/>")
 
 
@@ -153,68 +216,176 @@ async def ws(websocket: WebSocket, gid: str, level: int):
         return
     await websocket.accept()
     play = GAMES[gid]["plays"][level]
-    queue: asyncio.Queue[str] = asyncio.Queue()
+    loop = asyncio.get_running_loop()
+    queue: asyncio.Queue[tuple[str, float]] = asyncio.Queue()
+    began = last_heard = time.time()
+    epoch = 0            # goes up when the caller talks over the agent: older sentences are dropped
+    ended = busy = False
+    nudges = 0
 
     async def send(obj: dict):
-        await websocket.send_text(json.dumps(obj))
+        if not ended:
+            await websocket.send_text(json.dumps(obj))
+
+    async def text(token: str, last: bool):
+        await send({"type": "text", "token": token, "last": last})
 
     async def end(reason: str, say: str = ""):
-        await send({"type": "end", "handoffData": json.dumps({"reason": reason, "level": level, "say": say})})
+        nonlocal ended
+        if not ended:
+            await websocket.send_text(json.dumps(
+                {"type": "end", "handoffData": json.dumps({"reason": reason, "level": level, "say": say})}))
+            ended = True
 
-    async def respond(text: str):
-        reply = await asyncio.to_thread(play.turn, text)
-        if play.won:  # the concession is spoken by <Say> after the session ends, so it is never cut off
-            await end("won", reply)
-        elif reply:
-            await send({"type": "text", "token": reply, "last": True})
+    async def respond(said: str, at: float):
+        """Run the turn in a thread and speak each sentence the moment it is ready."""
+        mine, out = epoch, asyncio.Queue()
+
+        def work():
+            try:
+                for s in play.turn(said):
+                    loop.call_soon_threadsafe(out.put_nowait, s)
+                    if mine != epoch:
+                        break
+            finally:
+                loop.call_soon_threadsafe(out.put_nowait, None)
+
+        job = loop.run_in_executor(None, work)
+        parts: list[str] = []
+        while (s := await out.get()) is not None:
+            if not parts:
+                FIRST_WORDS.append(int((time.time() - at) * 1000))
+            parts.append(s)
+            if not play.over and mine == epoch:
+                await text(s + " ", False)
+        await job
+        if play.over:   # the last line is spoken by <Say> after the session ends, so it is never cut off
+            await end("won" if play.won else "settled", " ".join(parts))
+        elif mine == epoch:
+            await text("", True)
 
     async def worker():
+        nonlocal busy, last_heard
         while True:
-            text = await queue.get()
+            said, at = await queue.get()
+            while not queue.empty():        # the caller kept talking: answer everything at once
+                more, at = queue.get_nowait()
+                said += " " + more
+            busy = True
             try:
-                await respond(text)
-            except Exception as e:  # keep the call alive
-                print("turn failed:", repr(e))
-                await send({"type": "text", "token": "Sorry, my screen froze. Say that again?", "last": True})
+                await respond(said, at)
+            except (WebSocketDisconnect, RuntimeError):
+                return
+            except Exception as e:
+                print("turn failed:", repr(e)[:200])
+                await text("Sorry, my screen froze. Say that again?", True)
+            finally:
+                busy, last_heard = False, time.time()
 
-    runner = asyncio.create_task(worker())
+    async def watch():
+        """A quiet caller gets a nudge, then the next desk. A desk never runs for ever."""
+        nonlocal nudges, last_heard
+        while not ended:
+            await asyncio.sleep(1)
+            if time.time() - began > DESK_SECONDS and not busy:
+                return await end("timeout")
+            if not busy and time.time() - last_heard > QUIET_SECONDS:
+                nudges += 1
+                last_heard = time.time()
+                if nudges > 2:
+                    return await end("silent")
+                await text(play.written("silent") if nudges == 1 else "Press zero if you want a hint, or nine to move on.", True)
+
+    tasks = [asyncio.create_task(worker()), asyncio.create_task(watch())]
     try:
         while True:
-            msg = json.loads(await websocket.receive_text())
+            try:
+                msg = json.loads(await websocket.receive_text())
+            except ValueError:
+                continue
             kind = msg.get("type")
-            if kind == "prompt" and msg.get("last", True):
-                await queue.put(msg["voicePrompt"])
+            if kind in ("prompt", "dtmf", "interrupt"):
+                last_heard = time.time()
+            if ended or play.over:
+                continue
+            if kind == "prompt" and msg.get("last", True) and str(msg.get("voicePrompt", "")).strip():
+                nudges = 0
+                await queue.put((str(msg["voicePrompt"])[:600], time.time()))
             elif kind == "dtmf":
                 digit = str(msg.get("digit", ""))
                 if digit == "0":
-                    hint = play.hint()
-                    play.notes.append("the caller pressed zero and heard a hint from the game host")
-                    await send({"type": "text", "token": hint, "last": True})
+                    epoch += 1
+                    play.notes.append("the caller pressed zero and got a hint from the game host, you noticed")
+                    await text(play.hint(), True)
                 elif digit == "9":
                     await end("skipped")
             elif kind == "interrupt":
-                play.notes.append(f"the caller interrupted you after: {msg.get('utteranceUntilInterrupt', '')[:120]}")
+                epoch += 1
+                play.cut_off(str(msg.get("utteranceUntilInterrupt", ""))[:300])
+            elif kind == "error":
+                print("relay error:", str(msg.get("description", ""))[:200])
     except WebSocketDisconnect:
         pass
     finally:
-        runner.cancel()
+        ended = True
+        for t in tasks:
+            t.cancel()
 
 
-@app.get("/", response_class=HTMLResponse)
-async def scoreboard():
-    today = [b for b in BOARD if time.time() - b["at"] < 86400]
-    rows = "".join(f"<tr><td>{i}</td><td>{html.escape(b['name'])}</td><td>{b['desks']}/3</td><td>{b['score']}</td></tr>"
-                   for i, b in enumerate(sorted(today, key=lambda b: -b["score"])[:20], 1)) or \
-        "<tr><td colspan=4>No players yet today. Be the first.</td></tr>"
-    desks = "".join(f"<li><b>Desk {d.level}: {html.escape(d.agent)}</b>, {html.escape(d.airline)} &middot; "
-                    f"{html.escape(d.personality.split('.')[0])}.</li>" for d in DESKS)
-    number = html.escape(os.environ.get("GAME_NUMBER", "(number on the project page)"))
-    return f"""<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Refund Boss</title><meta http-equiv="refresh" content="20">
-<style>body{{font:16px/1.5 system-ui,sans-serif;max-width:720px;margin:40px auto;padding:0 20px;background:#0f1115;color:#eef}}
-h1{{font-size:40px;margin:0}}.n{{font-size:28px;color:#ffcf4a}}table{{width:100%;border-collapse:collapse;margin-top:16px}}
-td{{padding:8px;border-bottom:1px solid #2a2f3a}}small{{color:#9aa}}</style>
-<h1>Refund Boss</h1><p>A phone game. Three airline agents. Name the right rule and the right amount, or go home with a voucher.</p>
-<p class="n">Call {number}</p><ul>{desks}</ul><p><small>Keypad: 0 hint (costs points) &middot; 9 skip desk. Airlines and agents are fictional;
-the rules (EU 261/2004, UK 261, Canada APPR, US DOT 14 CFR 260) are real. Not legal advice.</small></p>
-<h2>Today's board</h2><table>{rows}</table></html>"""
+# ---------- the game calls the owner (one fixed number, PIN) ----------
+
+RING_TRIES: list[float] = []
+
+
+@app.get("/ring", response_class=HTMLResponse)
+async def ring_page():
+    return ("<!doctype html><meta name=viewport content='width=device-width'><title>Ring me</title><form method=post>"
+            "<label>PIN <input name=pin type=password autocomplete=off></label> <button>Ring my phone</button></form>")
+
+
+@app.post("/ring", response_class=HTMLResponse)
+async def ring(pin: str = Form("")):
+    want, to = os.environ.get("RING_PIN", ""), os.environ.get("RING_TO", "")
+    RING_TRIES[:] = [t for t in RING_TRIES if time.time() - t < 600]
+    if len(want) < 6 or not to or len(RING_TRIES) >= 5:
+        return HTMLResponse("Not available.", status_code=403)
+    RING_TRIES.append(time.time())
+    if not hmac.compare_digest(pin, want):
+        return HTMLResponse("Wrong PIN.", status_code=403)
+    from twilio.rest import Client
+    client = Client(os.environ["TWILIO_ACCOUNT_SID"], os.environ["TWILIO_AUTH_TOKEN"])
+    await asyncio.to_thread(lambda: client.calls.create(to=to, from_=os.environ["GAME_NUMBER"], url=f"https://{HOST}/voice"))
+    return HTMLResponse("Your phone is about to ring.")
+
+
+# ---------- the live board ----------
+
+def _today() -> list[dict]:
+    return [b for b in BOARD if time.time() - b["at"] < 86400]
+
+
+@app.get("/state")
+async def state():
+    """What the board shows. Referee decisions only: never a phone number, never the caller's words."""
+    live = []
+    for g in GAMES.values():
+        play = g["plays"].get(g["level"])
+        if g["over"] or not play or time.time() - play.started > DESK_SECONDS + 60:
+            continue
+        live.append({"seat": g["seat"], "level": g["level"], "agent": play.desk.agent, "airline": play.desk.airline,
+                     "story": story(play.case), "mood": play.mood, "won": play.won, "settled": play.settled,
+                     "hints": play.hints, "misses": play.misses, "seconds": int(time.time() - play.started),
+                     "points": sum(g["scores"].values()),
+                     "calls": [{"verdict": x["verdict"], "claim": x["claim"]} for x in play.log[-5:]]})
+    board = [{k: b[k] for k in ("name", "desks", "score")} for b in sorted(_today(), key=lambda b: -b["score"])[:10]]
+    speed = int(statistics.median(FIRST_WORDS)) if FIRST_WORDS else None
+    return {"live": live[-3:], "board": board, "median_ms": speed, "turns": len(FIRST_WORDS)}
+
+
+@app.api_route("/", methods=["GET", "HEAD"], response_class=HTMLResponse)
+async def page():
+    t = (Path(__file__).parent / "board.html").read_text(encoding="utf8")
+    n = os.environ.get("GAME_NUMBER", "")
+    shown = f"+1 {n[2:5]} {n[5:8]} {n[8:]}" if n.startswith("+1") and len(n) == 12 else n or "Number coming soon"
+    return t.replace("{{tel}}", html.escape(n)).replace("{{number}}", html.escape(shown)) \
+        .replace("{{miss}}", str(MISS)).replace("{{hint}}", str(HINT))

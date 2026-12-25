@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Paste into a Twilio TwiML Bin and set it as the number's "Primary handler fails" URL.
+     A sleeping free server needs about a minute to wake up. The caller waits on hold, as with a real airline. -->
+<Response>
+  <Say voice="Google.en-US-Chirp3-HD-Charon">Thank you for calling Refund Boss. All our agents are pretending to be busy. Your call is important to us, which is why you are on hold.</Say>
+  <Play>http://com.twilio.music.classical.s3.amazonaws.com/ClockworkWaltz.mp3</Play>
+  <Redirect method="POST">https://PUBLIC_HOST/voice</Redirect>
+</Response>

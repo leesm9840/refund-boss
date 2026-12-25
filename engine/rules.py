@@ -10,8 +10,10 @@ Scope of this version (v0, 2026-12-19):
 - UK retained Regulation 261/2004 (UK261) with GBP amounts
 - Canada Air Passenger Protection Regulations SOR/2019-150 (delay/cancellation, denied boarding)
 
-Not modelled yet: EU Regulation 2026/2202 amendments (date of application still to be verified
-from the Official Journal), care/assistance (meals, hotels), baggage, codeshare edge cases.
+Regulation (EU) 2026/2202 amends 261/2004 but applies only from 23 October 2027 and keeps the 250/400/600 euro
+amounts and the 3-hour threshold, so flights before that date use the rules below.
+
+Not modelled yet: care/assistance (meals, hotels), baggage, codeshare edge cases.
 """
 from __future__ import annotations
 

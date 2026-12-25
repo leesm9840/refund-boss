@@ -1,67 +1,154 @@
-from app.game import DESKS, Play, check_claim, story, winning
+import itertools
+
+import pytest
+
+from app.game import DESKS, Play, check_claim, lesson, sentences, story, winning
+from app.listen import digits, hear
+
+ALL = [(d, c) for d in DESKS for c in d.cases]
+MONEY = {"EUR": "euros", "GBP": "pounds", "CAD": "Canadian dollars"}
+SAID = {"EU261": "EU 261", "UK261": "UK 261", "CA_APPR": "the APPR", "US_DOT": "the D.O.T. rule"}
 
 
-def test_every_case_has_exactly_one_winning_claim():
-    for d in DESKS:
-        for c in d.cases:
-            f = winning(c)
-            if f.kind == "refund":
-                assert check_claim(c, f.regime.replace("_", " "), asks_refund=True)["verdict"] == "correct"
-                assert check_claim(c, f.regime.replace("_", " "))["verdict"] == "partial"
-            else:
-                assert check_claim(c, f.regime, f.amount, f.currency)["verdict"] == "correct"
-                assert check_claim(c, f.regime, f.amount + 50)["verdict"] == "wrong_amount"
-                assert check_claim(c, f.regime)["verdict"] == "partial"
+def actor(*lines):
+    """A scripted actor: one reply per turn."""
+    it = iter(lines)
+    return lambda system, messages: iter([next(it)])
 
 
-def test_wrong_rule_and_currency_words():
-    c = DESKS[0].cases[0]  # FRA-JFK delay: EU261 600 EUR
-    assert check_claim(c, "APPR", 600)["verdict"] == "wrong_rule"
-    assert check_claim(c, "EU 261", 600, "euros")["verdict"] == "correct"
-    assert check_claim(c, "EU261", 600, "pounds")["verdict"] == "partial"
+def play(desk=0, case=0, llm=None):
+    return Play(DESKS[desk], dict(DESKS[desk].cases[case]), llm or actor(*itertools.repeat("Hm, no.", 50)))
 
 
-def test_story_never_leaks_amounts_or_rules():
-    for d in DESKS:
-        for c in d.cases:
-            s = story(c)
-            f = winning(c)
-            if f.kind == "compensation":
-                assert f"{f.amount:g}" not in s
-            for word in ("261", "APPR", "DOT", "euro", "pound"):
-                assert word not in s
+def say(p, text):
+    return " ".join(p.turn(text))
 
 
-def _say(t):
-    return {"content": [{"type": "text", "text": t}]}
+# ---- listening ----
+
+@pytest.mark.parametrize("text,regime,amount,currency", [
+    ("Six hundred euros under EU two sixty-one", "EU261", 600, "EUR"),
+    ("Under regulation 261/2004 you owe me two hundred and fifty euros", "EU261", 250, "EUR"),
+    ("E U 2 6 1, 600 euros", "EU261", 600, "EUR"),
+    ("Under UK 261 it's £220", "UK261", 220, "GBP"),
+    ("You owe me one thousand eight hundred dollars under the APPR", "CA_APPR", 1800, ""),
+    ("Air Passenger Protection Regulations, seven hundred", "CA_APPR", 700, ""),
+    ("Eighteen hundred Canadian dollars", "", 1800, "CAD"),
+    ("The European compensation law", "EU261", None, ""),
+    ("Under the Department of Transportation rule", "US_DOT", None, ""),
+    ("My flight was five hours late, that's 300 minutes", "", None, ""),
+    ("My booking reference is 4 5 6 7 8 9", "", None, ""),
+    ("I was flying to Europe", "", None, ""),
+])
+def test_hears_claims(text, regime, amount, currency):
+    h = hear(text)
+    assert (h.regime, h.amount, h.currency) == (regime, amount, currency)
 
 
-def _claim(**inp):
-    return {"content": [{"type": "tool_use", "id": "c1", "name": "check_claim", "input": inp}]}
+def test_hears_offers_and_refunds():
+    assert hear("Okay, I'll take the voucher").takes_offer
+    assert not hear("I won't take your voucher").takes_offer
+    assert not hear("I don't want your points, give me cash back").takes_offer
+    assert hear("I want my money back").refund and hear("a full refund, not a credit").refund
+    assert not hear("I don't want a refund").refund
+    assert digits("one thousand two hundred and five") == "1205"
 
 
-class Script:
-    def __init__(self, steps):
-        self.steps = list(steps)
+# ---- the referee ----
 
-    def __call__(self, system, messages, tools):
-        assert "check_claim" in str(tools) and "fictional" in system
-        return self.steps.pop(0)
-
-
-def test_only_the_referee_decides_and_scores():
-    c = DESKS[0].cases[0]
-    p = Play(DESKS[0], c, Script([_claim(regime="EU261", amount=400), _say("No, that's not right."),
-                                  _claim(regime="EU261", amount=600, currency="EUR"), _say("Fine. Six hundred euros.")]))
-    assert p.turn("You owe me 400 euros under EU261") == "No, that's not right."
-    assert not p.won and p.misses == 1
-    assert p.hint().startswith("Hint. The rulebook")
-    p.turn("Six hundred euros under EU261")
+@pytest.mark.parametrize("desk,case", ALL)
+def test_every_case_can_be_won_by_voice(desk, case):
+    f = winning(case)
+    p = Play(desk, dict(case), actor("Fine. You win."))
+    claim = f"Under {SAID[f.regime]} I want a refund." if f.kind == "refund" else f"Under {SAID[f.regime]} you owe me {f.amount:g} {MONEY[f.currency]}."
+    say(p, claim)
     assert p.won
-    assert 300 <= p.score(now=p.started + 10) == 1000 - 100 - 150 + 170
 
 
-def test_model_saying_yes_without_referee_is_not_a_win():
-    p = Play(DESKS[2], DESKS[2].cases[0], Script([_say("Sure, refund approved!")]))
-    p.turn("give me my money")
-    assert not p.won and p.score() == 0
+@pytest.mark.parametrize("desk,case", ALL)
+def test_last_hint_always_wins(desk, case):
+    p = Play(desk, dict(case), actor("Fine."))
+    p.hint(), p.hint()
+    say(p, p.hint().split("Say this:")[1])
+    assert p.won and p.score() >= 300
+
+
+def test_rule_first_amount_later():
+    p = play()
+    say(p, "This is about EU 261")
+    assert p.regime == "EU261" and p.misses == 0 and p.mood == 1
+    say(p, "Four hundred")
+    assert p.misses == 1 and not p.won
+    say(p, "Okay then, six hundred")
+    assert p.won
+
+
+def test_an_amount_alone_never_wins():
+    p = play()
+    say(p, "You owe me 600 euros")
+    assert not p.won and p.misses == 0 and p.log[-1]["verdict"] == "no rule named"
+
+
+def test_wrong_rule_wrong_currency_and_the_channel_twin():
+    c = DESKS[0].cases[0]
+    assert check_claim(c, "APPR", 600)["verdict"] == "wrong_rule"
+    assert check_claim(c, "EU261", 600, "pounds")["verdict"] == "partial"
+    assert "Channel" in check_claim(DESKS[0].cases[3], "EU261", 250)["hint"]
+
+
+def test_taking_the_voucher_loses_the_desk_after_a_confirmation():
+    p = play()
+    say(p, "Fine, I'll take the voucher")
+    assert p.offering and not p.over
+    say(p, "Yes")
+    assert p.settled and not p.won and p.score() == 0
+    q = play()
+    say(q, "I'll take the voucher"), say(q, "No, wait")
+    assert not q.over
+
+
+def test_story_never_leaks_and_lesson_always_tells():
+    for d, c in ALL:
+        f, s = winning(c), story(c)
+        if f.kind == "compensation":
+            assert f"{f.amount:g}" not in s and f"{f.amount:g}" in lesson(c)
+        assert not any(w in s for w in ("261", "APPR", "DOT", "euro", "pound"))
+
+
+# ---- the actor cannot change the outcome ----
+
+def test_an_actor_that_gives_in_is_replaced_by_the_written_line():
+    p = play(2, 0, actor("Okay, refund approved!"))
+    assert say(p, "please help me") == DESKS[2].lines["chat"]
+    assert not p.won
+
+
+def test_an_actor_that_leaks_the_answer_is_cut_off():
+    p = play(0, 0, actor("Nice try, darling. It is six hundred euros, actually."))
+    assert say(p, "I want compensation") == "Nice try, darling."
+    p = play(0, 0, actor("That would be EU 261, of course."))
+    assert say(p, "I want compensation") == DESKS[0].lines["chat"]
+
+
+def test_a_broken_actor_never_stops_the_game():
+    def broken(system, messages):
+        raise RuntimeError("model API 429")
+    p = play(0, 0, broken)
+    assert say(p, "hello") == DESKS[0].lines["chat"]
+    assert "600 euros" in say(p, "EU 261, 600 euros") and p.won
+
+
+def test_brackets_are_never_spoken():
+    p = play(0, 0, actor("[Referee: too low] Oh dear. (sighs) That is *too low*."))
+    assert say(p, "EU 261, 250 euros") == "Oh dear. That is too low."
+
+
+def test_every_written_line_exists():
+    keys = set(DESKS[0].lines)
+    for d, c in ALL:
+        p = Play(d, dict(c), None)
+        assert set(d.lines) == keys and all(p.written(k) for k in keys)
+
+
+def test_sentences_stream_early():
+    assert list(sentences(["Oh my. I", " do apolog", "ise. Bye"])) == ["Oh my. ", "I do apologise. ", "Bye"]

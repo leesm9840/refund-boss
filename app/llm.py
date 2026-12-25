@@ -1,95 +1,66 @@
-"""Model backends. Any function (system, messages, tools) -> {"content": [anthropic-style blocks]} works.
+"""The actor: streams text for one character. `llm(system, messages)` yields pieces of text.
 Keys come from the environment (typed by the user, never committed)."""
 from __future__ import annotations
 
 import json
 import os
-from typing import Callable
+from typing import Callable, Iterator
 
 
 def anthropic_llm(model: str | None = None) -> Callable:
-    """Real model. Needs ANTHROPIC_API_KEY in the environment (entered by the user, never stored in code)."""
     import anthropic
-    client = anthropic.Anthropic(api_key=os.environ["ANTHROPIC_API_KEY"])
+    client = anthropic.Anthropic(api_key=os.environ["ANTHROPIC_API_KEY"], timeout=4, max_retries=0)
     model = model or os.environ.get("LLM_MODEL", "claude-haiku-5-5")
 
-    def call(system, messages, tools):
-        r = client.messages.create(model=model, max_tokens=300, system=system, messages=messages,
-                                   **({"tools": tools} if tools else {}))
-        return {"content": [b.model_dump() for b in r.content]}
+    def call(system, messages) -> Iterator[str]:
+        with client.messages.stream(model=model, max_tokens=120, system=system, messages=messages) as s:
+            yield from s.text_stream
     return call
 
 
 def openai_compat_llm(model: str | None = None) -> Callable:
-    """Any OpenAI-compatible chat API (e.g. Groq's free tier). Needs LLM_API_KEY and LLM_BASE_URL in the
-    environment, entered by the user. Translates to and from the anthropic-style dicts Conversation uses."""
+    """Any OpenAI-compatible chat API (e.g. Groq's free tier): LLM_API_KEY, optional LLM_BASE_URL and LLM_MODEL."""
     import httpx
     base = os.environ.get("LLM_BASE_URL", "https://api.groq.com/openai/v1").rstrip("/")
     key = os.environ["LLM_API_KEY"]
     model = model or os.environ.get("LLM_MODEL", "openai/gpt-oss-120b")
+    fallback = os.environ.get("LLM_FALLBACK_MODEL", "openai/gpt-oss-20b")
+    client = httpx.Client(timeout=httpx.Timeout(3.5, connect=2.5), headers={"Authorization": "Bearer " + key})
 
-    def to_openai(system, messages):
-        out = [{"role": "system", "content": system}]
-        for m in messages:
-            c = m["content"]
-            if isinstance(c, str):
-                out.append({"role": m["role"], "content": c})
-            elif m["role"] == "assistant":
-                text = "".join(b.get("text", "") for b in c if b.get("type") == "text")
-                calls = [{"id": b["id"], "type": "function",
-                          "function": {"name": b["name"], "arguments": json.dumps(b.get("input", {}))}}
-                         for b in c if b.get("type") == "tool_use"]
-                msg = {"role": "assistant", "content": text or None}
-                if calls:
-                    msg["tool_calls"] = calls
-                out.append(msg)
-            else:
-                for b in c:
-                    if b.get("type") == "tool_result":
-                        out.append({"role": "tool", "tool_call_id": b["tool_use_id"], "content": str(b["content"])})
-                    elif b.get("type") == "text":
-                        out.append({"role": "user", "content": b["text"]})
-        return out
+    def call(system, messages) -> Iterator[str]:
+        # Free tiers cap requests per model. On an error switch to the second model at once: a live caller must
+        # not hear a pause. If that fails too, the game speaks the character's written line.
+        models = [model] + ([fallback] if fallback and fallback != model else [])
+        for i, m in enumerate(models):
+            body = {"model": m, "stream": True, "max_tokens": 400, "temperature": 0.7,
+                    "messages": [{"role": "system", "content": system}, *messages]}
+            if "gpt-oss" in m:  # reasoning model: keep thinking short so the voice answers fast
+                body["reasoning_effort"] = "low"
+            with client.stream("POST", base + "/chat/completions", json=body) as r:
+                if r.status_code >= 400:
+                    r.read()
+                    if i < len(models) - 1:
+                        continue
+                    raise RuntimeError(f"model API {r.status_code}")
+                for line in r.iter_lines():
+                    if not line.startswith("data:") or line.strip() == "data: [DONE]":
+                        continue
+                    d = json.loads(line[5:])
+                    text = ((d.get("choices") or [{}])[0].get("delta") or {}).get("content")
+                    if text:
+                        yield text
+                return
+    return call
 
-    def call(system, messages, tools):
-        body = {"model": model, "max_tokens": 1024, "temperature": 0.2, "messages": to_openai(system, messages)}
-        if "gpt-oss" in model:  # reasoning model: keep thinking short so voice replies stay fast
-            body["reasoning_effort"] = "low"
-        if tools:
-            body["tools"] = [{"type": "function", "function": {"name": t["name"], "description": t.get("description", ""),
-                                                               "parameters": t.get("input_schema", {"type": "object"})}}
-                             for t in tools]
-        # Free tiers cap requests per minute per model. On 429, switch to a second model at once
-        # (a live caller should not hear a pause); only if both are capped, wait the hinted seconds.
-        fallback = os.environ.get("LLM_FALLBACK_MODEL", "openai/gpt-oss-20b")
-        tries = [model] + ([fallback] if fallback and fallback != model else []) + [model]
-        for i, m in enumerate(tries):
-            body["model"] = m
-            r = httpx.post(base + "/chat/completions", json=body, timeout=20,
-                           headers={"Authorization": "Bearer " + key})
-            retry = r.status_code == 429 or (r.status_code == 400 and "tool_use_failed" in r.text)
-            if not retry or i == len(tries) - 1:
-                break
-            if i == len(tries) - 2:
-                import re, time
-                hint = re.search(r"try again in ([0-9.]+)s", r.text)
-                time.sleep(min(float(hint.group(1)) if hint else 3.0, 8.0))
-        if r.status_code >= 400:
-            raise RuntimeError(f"LLM API {r.status_code} for model {body['model']}: {r.text[:300]}")
-        msg = r.json()["choices"][0]["message"]
-        content = []
-        if msg.get("content"):
-            content.append({"type": "text", "text": msg["content"]})
-        for tc in msg.get("tool_calls") or []:
-            try:
-                args = json.loads(tc["function"].get("arguments") or "{}")
-            except ValueError:
-                args = {}
-            content.append({"type": "tool_use", "id": tc["id"], "name": tc["function"]["name"], "input": args})
-        return {"content": content or [{"type": "text", "text": ""}]}
+
+def written_only() -> Callable:
+    """No model at all: every character speaks written lines. The game still works."""
+    def call(system, messages) -> Iterator[str]:
+        return iter(())
     return call
 
 
 def default_llm(model: str | None = None) -> Callable:
-    """Free path first: an OpenAI-compatible key (LLM_API_KEY) if set, otherwise Anthropic."""
-    return openai_compat_llm(model) if os.environ.get("LLM_API_KEY") else anthropic_llm(model)
+    if os.environ.get("LLM_API_KEY"):
+        return openai_compat_llm(model)
+    return anthropic_llm(model) if os.environ.get("ANTHROPIC_API_KEY") else written_only()

@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Refund Boss: a phone game against three airline agents</title>
+<meta name="description" content="Call the number. Three airline agents owe you money. Name the right passenger rule and what it pays, or go home with a voucher.">
+<style>
+:root{--ink:#14161a;--panel:#1c1f25;--line:#343943;--paper:#f7f6f1;--dim:#aeb3bd;--boss:#ff6b35;--ok:#8fd694}
+*{box-sizing:border-box}
+body{margin:0;background:var(--ink);color:var(--paper);font:17px/1.5 "Source Sans 3","Source Sans Pro",system-ui,sans-serif}
+main{max-width:1120px;margin:0 auto;padding:40px 24px 64px}
+.top{display:grid;grid-template-columns:1fr auto;gap:24px 48px;align-items:end}
+h1{font-size:clamp(52px,9vw,104px);line-height:.92;margin:0;letter-spacing:-.02em;font-weight:800}
+h1 span{color:var(--boss)}
+.lead{font-size:21px;max-width:34ch;margin:20px 0 0}
+.dial{text-align:right}
+.dial a{display:block;color:var(--paper);font-size:clamp(30px,4.6vw,46px);font-weight:700;text-decoration:none;font-variant-numeric:tabular-nums;white-space:nowrap}
+.dial a:focus-visible{outline:3px solid var(--boss);outline-offset:6px}
+.dial small{color:var(--dim);font-size:16px}
+.live{margin-top:44px;border:2px solid var(--line);background:var(--panel)}
+.live.on{border-color:var(--boss)}
+.bar{display:flex;justify-content:space-between;gap:16px;padding:14px 22px;border-bottom:1px solid var(--line);font-size:16px;color:var(--dim)}
+.bar b{color:var(--paper)}
+.stage{display:grid;grid-template-columns:1fr 1fr;min-height:260px}
+.stage>div{padding:24px 22px}
+.stage>div+div{border-left:1px solid var(--line)}
+.who{font-size:36px;font-weight:700;line-height:1.1}
+.air{color:var(--dim)}
+.case{margin:16px 0 22px;font-size:19px;max-width:40ch}
+.lamps{display:flex;gap:8px;align-items:center;font-size:16px;color:var(--dim)}
+.lamps i{width:44px;height:12px;border:1px solid var(--line);display:block}
+.lamps i.f{background:var(--boss);border-color:var(--boss)}
+ol{list-style:none;margin:0;padding:0}
+#calls li{display:flex;justify-content:space-between;gap:16px;padding:9px 0;border-bottom:1px solid var(--line);font-size:18px}
+#calls li b{font-weight:600}
+#calls .ok{color:var(--ok)}
+#calls .no{color:var(--dim)}
+.idle{color:var(--dim);max-width:44ch}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:48px;margin-top:48px}
+h2{font-size:24px;margin:0 0 12px}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+td,th{padding:9px 0;border-bottom:1px solid var(--line);text-align:left;font-weight:400}
+th{color:var(--dim);font-size:16px}td:last-child,th:last-child{text-align:right}
+.desk{padding:11px 0;border-bottom:1px solid var(--line)}
+.desk b{font-size:19px}.desk p{margin:2px 0 0;color:var(--dim)}
+footer{margin-top:44px;color:var(--dim);font-size:16px;max-width:76ch}
+footer a{color:var(--paper)}
+@media(max-width:760px){.top,.stage,.two{grid-template-columns:1fr}.dial{text-align:left}.stage>div+div{border-left:0;border-top:1px solid var(--line)}.stage{min-height:0}main{padding-top:28px}}
+</style>
+<main>
+<div class="top">
+  <div><h1>REFUND<br><span>BOSS</span></h1>
+  <p class="lead">Three airline agents owe you money. Name the right rule and what it pays, or go home with a voucher.</p></div>
+  <div class="dial"><a href="tel:{{tel}}">{{number}}</a><small>Press 0 for a hint, 9 to skip a desk</small></div>
+</div>
+<section class="live" id="live" aria-live="polite">
+  <div class="bar"><span id="b1">No call right now</span><span id="b2"></span></div>
+  <div class="stage"><div id="left"><p class="idle">When someone calls, the desk they are standing at shows up here, with every decision the referee makes. No phone numbers, and none of the caller's words.</p></div>
+  <div><h2>Referee</h2><ol id="calls"><li class="no">Waiting for a claim</li></ol></div></div>
+</section>
+<div class="two">
+  <section><h2>Today's board</h2><table><thead><tr><th>Passenger</th><th>Desks</th><th>Points</th></tr></thead><tbody id="rows"><tr><td colspan="3" style="text-align:left">Nobody yet today.</td></tr></tbody></table></section>
+  <section><h2>Who picks up</h2>
+    <div class="desk"><b>1. Margo Reyes</b>, Gatebound Airways<p>Thirty years on the desk, proud of her voucher record.</p></div>
+    <div class="desk"><b>2. Dale Brooks</b>, Maple Northern<p>Your best friend. Everything was "required for safety".</p></div>
+    <div class="desk"><b>3. Priya Shah</b>, Liberty Coast Air<p>Has four minutes. A credit is "the same as a refund".</p></div></section>
+</div>
+<footer>A desk starts at 1,000 points. A wrong claim costs {{miss}}, a hint {{hint}}, and quick wins earn a time bonus. The airlines and agents are fictional and voiced by AI. The rules are real, simplified, and not legal advice: EU 261/2004, UK 261, Canada's APPR and the US DOT refund rule. <a href="https://github.com/leesm9840/refund-boss">Source code</a></footer>
+</main>
+<script>
+const $=i=>document.getElementById(i),el=(t,c,x)=>{const e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e};
+const idle=$('left').firstElementChild;
+function draw(s){
+  const g=s.live[0];$('live').classList.toggle('on',!!g);
+  $('b2').textContent=s.median_ms?`Median reply time ${(s.median_ms/1000).toFixed(1)} s over ${s.turns} turns`:'';
+  if(!g){$('b1').textContent='No call right now';$('left').replaceChildren(idle);$('calls').replaceChildren(el('li','no','Waiting for a claim'))}
+  else{
+    $('b1').replaceChildren(el('b','',`Passenger ${g.seat}`),` at desk ${g.level} of 3, ${g.points} points so far`);
+    const lamps=el('div','lamps');lamps.append('Composure ');for(let i=0;i<4;i++)lamps.append(el('i',i<4-g.mood&&!g.won?'f':''));
+    $('left').replaceChildren(el('div','who',g.agent),el('div','air',g.airline),el('p','case',g.story),lamps);
+    $('calls').replaceChildren(...(g.calls.length?g.calls.map(c=>{const li=el('li');li.append(el('b','',c.claim||'Money, please'),el('span',c.verdict=='correct'?'ok':'no',c.verdict));return li}):[el('li','no','Waiting for a claim')]));
+    if(g.settled)$('calls').append(el('li','no','Took the voucher'));
+  }
+  if(s.board.length)$('rows').replaceChildren(...s.board.map(b=>{const r=el('tr');r.append(el('td','',b.name),el('td','',b.desks+' of 3'),el('td','',b.score.toLocaleString('en-US')));return r}));
+}
+async function tick(){try{draw(await(await fetch('state',{cache:'no-store'})).json())}catch(e){}setTimeout(tick,document.hidden?15000:1500)}
+tick();
+</script>
+</html>

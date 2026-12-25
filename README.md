@@ -15,54 +15,65 @@ Then an airline agent picks up, and she would very much like to give you a vouch
 Each desk has its own voice. Keypad: **0** hint (costs points), **9** skip the desk.
 At the end the host reads your score and you land on the live scoreboard as "Passenger 14C".
 
-## Why it is a game and not a chatbot
 
-The characters are played by a language model, but **the model never decides who wins**.
-Every time you name a rule or an amount, the agent must call `check_claim`, a deterministic referee
-built on a rules engine (`engine/rules.py`) that encodes EU 261/2004 (with the CJEU Sturgeon 3-hour rule),
-UK 261, Canada's APPR (SOR/2019-150) and the US DOT automatic refund rule (14 CFR 260).
-The agent may only pay up on the verdict `correct`. A model that "agrees" without the referee scores nothing
-(see `tests/test_game.py`). Scores, hints and level changes are computed by the server, not the model.
+Take the voucher and you lose the desk. Win it and the host tells you what to remember for a real flight.
+Each agent hears about you from the last one, and if you call again they know your voice: "Oh. It's you again."
+Everyone gets the same cases on their first call of the day, so the board is fair.
 
-So the agents can be as stubborn, funny and in-character as they like, and the game stays fair.
-And you leave knowing what an airline actually owes you.
+## The model acts, code decides
+
+A language model left alone either caves in to any confident caller or never gives in. Here it only acts.
+
+1. `app/listen.py` reads the claim (rule, amount, currency, refund) from the caller's own words, with plain code.
+2. `check_claim` in `app/game.py` judges it with the rules engine in `engine/rules.py`: EU 261/2004 with the CJEU
+   3-hour rule, UK 261, Canada's APPR (SOR/2019-150) and the US DOT refund rule (14 CFR 260).
+3. Only then does the model get a stage direction ("right rule, amount too low, you are rattled") and improvise the line.
+
+Three things follow from that order:
+
+- **Fair.** An amount without a rule never wins, and nothing the model says can win or lose a desk.
+- **Fast.** One model call per turn instead of two (no tool round trip), and speech starts at the first full sentence.
+  The live board shows the median time from the caller's words to that sentence.
+- **Never stuck.** Each sentence is checked before it is spoken. If the actor gives in without the referee, leaks the
+  answer, or the model is slow or rate limited, the character's own written line is spoken instead. With no model key
+  at all the whole game still plays.
 
 ## How Twilio powers it
 
 ![Architecture](docs/architecture.png)
 
-```
-caller ──▶ POST /voice ──▶ <Say> host intro + case ──▶ <Connect action=/next/{game}>
-                                                         <ConversationRelay voice=desk voice url=wss://.../ws/{game}/1>
-           WS /ws/{game}/{desk}  speech in (prompt), DTMF 0/9, interrupts
-              ├─ model turn ─▶ check_claim (referee) ─▶ in-character reply ─▶ text token (Google TTS)
-              └─ referee says correct ─▶ {"type":"end","handoffData":{won, concession}}
-           POST /next/{game}  ◀── action: <Say> the concession in the agent's voice, score, next desk (new voice)
-                                   ... desk 3 ─▶ results + scoreboard ─▶ <Hangup/>
-```
+- **ConversationRelay**, one session per desk, so each character has their own voice. Tokens are streamed.
+- **Speech hints** for the words that matter ("EU 261", "APPR", "crew scheduling"); backchannels like "uh-huh" do not cut the agent off.
+- **Interruptions:** talk over an agent and they stop, remember only what you actually heard, and react to being cut off.
+- **handoffData** ends a desk; the `<Connect action>` webhook scores it and starts the next one. The last line is spoken
+  with `<Say>` in the same voice, so it is never clipped.
+- **DTMF** for hints (0) and skips (9). The third hint always gives a sentence that wins, so nobody hangs up stuck.
+- **When things go wrong:** a silent caller gets two nudges, a dropped session returns to the same desk, a desk ends after
+  three and a half minutes, and a sleeping server is covered by a fallback TwiML Bin that puts you on hold (`docs/twiml_fallback.xml`).
+- Webhooks and the WebSocket check `X-Twilio-Signature`; calls are limited per caller and per day.
 
-- **ConversationRelay** handles speech-to-text and text-to-speech; each desk is a separate session with its own voice.
-- **handoffData** ends a desk cleanly; the winning line is spoken with `<Say>` in the same voice so it is never cut off.
-- **DTMF** for hints and skips, **interruptions** are passed to the model so the agent reacts when you talk over her.
-- Webhooks and the WebSocket check the `X-Twilio-Signature`; calls are rate-limited per number.
+**Privacy:** the board shows a seat number and the referee's decisions, never a phone number or the caller's words.
+Returning callers are matched by a salted hash that is lost when the server restarts. Nothing is recorded.
 
 ## Run it
 
 ```bash
 pip install -r requirements.txt
-python -m pytest -q                 # referee, scoring and a whole scripted call (no keys, no network)
-export LLM_API_KEY=...              # free Groq key (default model openai/gpt-oss-120b), or ANTHROPIC_API_KEY
-python -m app.play                  # play in the terminal; --auto for a scripted run
+python -m pytest -q                 # 53 tests: listening, referee, a misbehaving actor, whole calls
+python -m app.play                  # play in the terminal (works without any key); --auto for a scripted run
+export LLM_API_KEY=...              # Groq key (default openai/gpt-oss-120b), or ANTHROPIC_API_KEY: the characters improvise
 ```
 
-Phone: set `PUBLIC_HOST`, `TWILIO_AUTH_TOKEN`, `GAME_NUMBER`, run `uvicorn app.server:app`, and point the
-Twilio number's voice webhook to `https://PUBLIC_HOST/voice`.
+On the phone: set `PUBLIC_HOST`, `TWILIO_AUTH_TOKEN` and `GAME_NUMBER`, run `uvicorn app.server:app`, point the number's
+voice webhook to `https://PUBLIC_HOST/voice`, and set the TwiML Bin as the fallback. `render.yaml` deploys it on Render.
 
 ## Honest limits
 
 - Airlines and agents are fictional. The rules are real but simplified (no extraordinary-circumstance disputes,
   no care and assistance, no baggage). Not legal advice.
-- The scoreboard lives in memory and resets when the server restarts. Phone numbers are never shown.
+- The scoreboard and the agents' memory of you live in memory and reset when the server restarts.
+- The game understands claims in English only.
+- Regulation (EU) 2026/2202 changes parts of EU 261 from 23 October 2027; the amounts used here stay the same.
 
 ## Related
 
