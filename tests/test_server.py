@@ -159,6 +159,7 @@ def test_the_robot_caller_wins_all_three_desks(c, monkeypatch):
         heard("Welcome to Refund Boss")                       # the host: the robot stays quiet
         for level in (1, 2, 3):
             with c.websocket_connect(f"/ws/{gid}/{level}") as ws:
+                time.sleep(0.1)
                 heard("Booking reference, please?")
                 while True:
                     prompt(ws, json.loads(bot.receive_text())["token"])
@@ -169,6 +170,8 @@ def test_the_robot_caller_wins_all_three_desks(c, monkeypatch):
             assert g["plays"][level].won
             r = c.post(f"/next/{gid}", data={"HandoffData": out["handoffData"]})
     assert "You cleared 3 of 3 desks" in r.text
+    film = c.get("/replay").json()
+    assert film and film[-1][1]["live"][0]["level"] >= 1 and "+1555" not in str(film)
 
 
 def test_only_one_robot_at_a_time(c, monkeypatch):
@@ -187,12 +190,21 @@ def test_only_one_robot_at_a_time(c, monkeypatch):
 
 def test_the_robot_lets_the_agent_finish(c, monkeypatch):
     monkeypatch.setenv("RING_TO", "+15551112222")
-    monkeypatch.setattr(server, "ROBOT_WAIT", 0.2)
+    monkeypatch.setattr(server, "ROBOT_WAIT", 0.1)
     _, gid = dial(c)
     said = []
     monkeypatch.setattr(server, "robot_line", lambda play, n: said.append(n) or f"line {n}")
     with c.websocket_connect("/robot") as bot, c.websocket_connect(f"/ws/{gid}/1"):
-        for part in ("Well.", "Look.", "I can offer a voucher."):
-            bot.send_text(json.dumps({"type": "prompt", "voicePrompt": part, "last": True}))
+        voice = lambda v: bot.send_text(json.dumps({"type": "info", "name": "clientSpeaking", "value": v}))
+        words = lambda s: bot.send_text(json.dumps({"type": "prompt", "voicePrompt": s, "last": True}))
+        words("Your flight was cancelled.")     # the host's last words, transcribed late
+        time.sleep(0.2)
+        for part in ("Well.", "Look."):
+            voice("on"), words(part)
+            time.sleep(0.2)                     # longer than the wait, but the agent is still talking
+        assert said == []
+        voice("off")
         assert json.loads(bot.receive_text())["token"] == "line 0"
+        voice("on"), voice("off")               # a breath without words is not an answer
+        time.sleep(0.2)
     assert said == [0]

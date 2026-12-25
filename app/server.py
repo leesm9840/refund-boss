@@ -5,6 +5,7 @@
   WS   /ws/{gid}/{level}   ConversationRelay messages (setup, prompt, dtmf, interrupt)
   GET  /                   live board (web), GET /state its data, GET /healthz
   GET  /ring, POST /ring   for the owner, behind a PIN: the game calls one fixed phone, or a robot caller plays it
+  GET  /replay             what the board showed during the last rehearsal
   POST /robot, WS /robot   the robot caller: a second ConversationRelay on the other end of a real call
 
 Keypad during a desk: 0 = hint (costs points), 9 = skip this desk.
@@ -157,7 +158,7 @@ async def voice(request: Request):
     known = KNOWN.setdefault(cid or uuid.uuid4().hex, {"calls": 0, "best": 0, "met": {}, "seat": random.choice(SEATS)})
     gid = uuid.uuid4().hex[:12]
     GAMES[gid] = {"plays": {}, "scores": {}, "seat": known["seat"], "level": 1, "at": time.time(), "over": False,
-                  "cid": cid, "open": 0, "robot": bool(cid) and time.time() < ROBOT["until"] and cid == ROBOT["cid"],
+                  "cid": cid, "open": 0, "opened": 0.0, "robot": bool(cid) and time.time() < ROBOT["until"] and cid == ROBOT["cid"],
                   "known": {**known, "met": dict(known["met"])}, "ref": known}
     known["calls"] += 1
     intro = INTRO_AGAIN.format(seat=known["seat"], best=known["best"]) if known["best"] else INTRO
@@ -220,7 +221,7 @@ async def ws(websocket: WebSocket, gid: str, level: int):
         return
     await websocket.accept()
     play = GAMES[gid]["plays"][level]
-    GAMES[gid]["open"] = level
+    GAMES[gid].update(open=level, opened=time.time())
     loop = asyncio.get_running_loop()
     queue: asyncio.Queue[tuple[str, float]] = asyncio.Queue()
     began = last_heard = time.time()
@@ -402,47 +403,84 @@ async def robot(request: Request):
     if not await _valid(request):
         return Response(status_code=403)
     return _xml(f"<Connect><ConversationRelay url={quoteattr(f'wss://{HOST}/robot')} ttsProvider=\"Google\" voice=\"{ROBOT_VOICE}\" "
-                f"transcriptionProvider=\"Deepgram\" speechModel=\"nova-3-general\" interruptible=\"none\" /></Connect>")
+                f"transcriptionProvider=\"Deepgram\" speechModel=\"nova-3-general\" interruptible=\"none\" "
+                f"reportInputDuringAgentSpeech=\"any\" events=\"speaker-events\" /></Connect>")
 
 
-ROBOT_WAIT = 1.7        # seconds of quiet before the robot answers: an agent pauses between sentences
+REPLAY: list = []       # what the board showed during the last rehearsal: [seconds, state], changes only
+
+
+async def film() -> None:
+    REPLAY.clear()
+    start = time.time()
+    while len(REPLAY) < 3000:
+        now = await state()
+        if not REPLAY or REPLAY[-1][1] != now:
+            REPLAY.append([round(time.time() - start, 2), now])
+        await asyncio.sleep(0.25)
+
+
+@app.get("/replay")
+async def replay():
+    return REPLAY
+
+
+ROBOT_WAIT = 1.4        # seconds of quiet before the robot answers: an agent pauses between sentences
 
 
 @app.websocket("/robot")
 async def robot_ws(websocket: WebSocket):
+    """Speaks only when the other side has finished. Speaker events tell it when a voice starts and stops; a transcript
+    alone comes too late, because it arrives after the agent's next sentence has already begun."""
     if not _valid_ws(websocket):
         await websocket.close(code=1008)
         return
     await websocket.accept()
     cid, turns, waiting = _caller_id(os.environ.get("RING_TO", "")), {}, None
+    camera = asyncio.create_task(film())
+    talking, heard, seen = False, 0, set()      # heard: the desk whose agent has said something since our last line
 
     def playing():
         g = next((x for x in reversed(list(GAMES.values())) if x["cid"] == cid and not x["over"]), None)
         play = g and g["open"] and g["plays"][g["open"]]        # nobody at the desk: the host is talking
-        return play if play and not play.over else None
+        return play if play and not play.over and time.time() - g["opened"] > ROBOT_WAIT else None
 
     async def answer(level: int):
+        nonlocal heard
         # At desk 2 its second line cuts in on purpose, so every rehearsal also tests an interruption.
-        await asyncio.sleep(0 if (level, turns.get(level, 0)) == (2, 1) else ROBOT_WAIT)
+        cut_in = (level, turns.get(level, 0)) == (2, 1)
+        await asyncio.sleep(0 if cut_in else ROBOT_WAIT)
         play = playing()
-        if play and play.desk.level == level:
-            n = turns.get(level, 0)
+        if play and play.desk.level == level and heard == level:
+            n, heard = turns.get(level, 0), 0
             turns[level] = n + 1
             await websocket.send_text(json.dumps({"type": "text", "token": robot_line(play, n), "last": True}))
 
     try:
         while True:
             msg = json.loads(await websocket.receive_text())
-            play = playing()
-            if msg.get("type") != "prompt" or not play:
+            kind, play = msg.get("type"), playing()
+            if kind == "info":
+                name, on = str(msg.get("name")), str(msg.get("value")).lower() in ("on", "true", "start", "started")
+                if (name, on) not in seen:
+                    seen.add((name, on))
+                    print("robot hears:", name, str(msg.get("value"))[:20], flush=True)
+                if name != "clientSpeaking":
+                    continue
+                talking = on
+            elif kind == "prompt":
+                if play and msg.get("last", True):
+                    heard = play.desk.level
+            else:
                 continue
-            if waiting and not waiting.done():      # the agent is still talking
+            if waiting and not waiting.done():
                 waiting.cancel()
-            if msg.get("last", True):
-                waiting = asyncio.create_task(answer(play.desk.level))
+            if play and heard == play.desk.level and (not talking or (heard, turns.get(heard, 0)) == (2, 1)):
+                waiting = asyncio.create_task(answer(heard))
     except WebSocketDisconnect:
         pass
     finally:
+        camera.cancel()
         if waiting:
             waiting.cancel()
 
