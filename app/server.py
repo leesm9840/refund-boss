@@ -31,12 +31,13 @@ from fastapi import FastAPI, Form, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, Response
 
 from app.game import DESKS, HINT, MISS, lesson, money, new_play, story, winning
-from app.llm import default_llm
+from app.llm import default_llm, providers
 
 app = FastAPI()
 HOST = os.environ.get("PUBLIC_HOST", "localhost:8000").removeprefix("https://").strip("/")
 HOST_VOICE = "Google.en-US-Chirp3-HD-Charon"
 LLM_FACTORY = default_llm
+print("actors, in order:", ", ".join(p["model"] for p in providers()) or "none, written lines only", flush=True)
 GAMES: dict[str, dict] = {}
 BOARD: list[dict] = []                      # finished games: {"name", "score", "desks", "at"}
 CALLS: dict[str, list[float]] = {}
@@ -363,18 +364,21 @@ async def ring(pin: str = Form(""), who: str = Form("me")):
     RING_TRIES.append(time.time())
     if not hmac.compare_digest(pin.encode(), want.encode()):
         return HTMLResponse("Wrong PIN.", status_code=403)
+    RING_TRIES.pop()        # only wrong PINs count
     from twilio.rest import Client
     client, game = Client(os.environ["TWILIO_ACCOUNT_SID"], os.environ["TWILIO_AUTH_TOKEN"]), os.environ["GAME_NUMBER"]
     # The robot dials the public number like anyone else, showing the owner's verified phone as caller ID.
     call = dict(to=game, from_=owner, url=f"https://{HOST}/robot", record=True, recording_channels="dual", time_limit=600) \
         if who == "robot" else dict(to=owner, from_=game, url=f"https://{HOST}/voice", time_limit=900)
     if who == "robot":
+        if time.time() < ROBOT["until"] or any(g["robot"] and not g["over"] and time.time() - g["at"] < 600 for g in GAMES.values()):
+            return HTMLResponse("The robot is already on a call. <a href='/'>Watch the board</a>", status_code=409)
         ROBOT.update(until=time.time() + 60, cid=_caller_id(owner))
     try:
         await asyncio.to_thread(lambda: client.calls.create(**call))
     except Exception as e:
+        ROBOT["until"] = 0.0
         return HTMLResponse("Twilio said no: " + html.escape(getattr(e, "msg", type(e).__name__))[:300], status_code=502)
-    RING_TRIES.pop()
     return HTMLResponse("The robot is dialing. <a href='/'>Watch the board</a>" if who == "robot" else "Your phone is about to ring.")
 
 

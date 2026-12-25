@@ -68,3 +68,8 @@ def test_claude_goes_first_and_the_free_models_take_over_when_its_credit_ends(en
     assert asked == [("api.anthropic.com", "claude-haiku-5-5", "kc")]
     broke = run(lambda m: httpx.Response(400, text="credit balance is too low") if "claude" in m else httpx.Response(200, text=sse("Hm.")), asked)
     assert "".join(broke("s", [])) == "Hm." and asked[-1][1] == "a"
+
+
+def test_a_name_without_a_value_is_not_a_service(env):
+    env.setenv("ANTHROPIC_API_KEY", " ")
+    assert [p["model"] for p in llm.providers()] == ["a", "b"]

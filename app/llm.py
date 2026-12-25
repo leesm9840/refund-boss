@@ -19,11 +19,11 @@ def providers() -> list[dict]:
     describe an OpenAI-compatible service (default Groq); LLM2_* an optional further one."""
     groq = "openai/gpt-oss-120b,qwen/qwen3.8-27b,openai/gpt-oss-20b"
     out = []
-    if os.environ.get("ANTHROPIC_API_KEY"):
-        out.append({"key": os.environ["ANTHROPIC_API_KEY"], "base": "https://api.anthropic.com/v1",
+    if claude := os.environ.get("ANTHROPIC_API_KEY", "").strip():
+        out.append({"key": claude, "base": "https://api.anthropic.com/v1",
                     "model": os.environ.get("CLAUDE_MODEL", "claude-haiku-5-5"), "claude": True})
     for p, base, models in (("LLM_", "https://api.groq.com/openai/v1", groq), ("LLM2_", "", "")):
-        key, base = os.environ.get(p + "API_KEY"), os.environ.get(p + "BASE_URL", base).rstrip("/")
+        key, base = os.environ.get(p + "API_KEY", "").strip(), os.environ.get(p + "BASE_URL", base).rstrip("/")
         for m in (os.environ.get(p + "MODELS", models)).split(","):
             if key and base and m.strip():
                 out.append({"key": key, "base": base, "model": m.strip()})

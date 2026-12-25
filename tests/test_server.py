@@ -168,3 +168,17 @@ def test_the_robot_caller_wins_all_three_desks(c, monkeypatch):
             assert g["plays"][level].won
             r = c.post(f"/next/{gid}", data={"HandoffData": out["handoffData"]})
     assert "You cleared 3 of 3 desks" in r.text
+
+
+def test_only_one_robot_at_a_time(c, monkeypatch):
+    monkeypatch.setenv("RING_PIN", "482915")
+    monkeypatch.setenv("RING_TO", "+15551112222")
+    for k in ("TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN", "GAME_NUMBER"):
+        monkeypatch.setenv(k, "x")
+    made = []
+    import twilio.rest
+    monkeypatch.setattr(twilio.rest, "Client", lambda *a: type("C", (), {"calls": type("K", (), {"create": staticmethod(lambda **k: made.append(k))})}))
+    monkeypatch.setattr(server, "ROBOT", {"until": 0.0, "cid": ""})
+    assert c.post("/ring", data={"pin": "482915", "who": "robot"}).status_code == 200
+    assert c.post("/ring", data={"pin": "482915", "who": "robot"}).status_code == 409
+    assert len(made) == 1
