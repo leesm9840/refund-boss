@@ -147,3 +147,24 @@ def test_ring_needs_the_pin(c, monkeypatch):
     for _ in range(5):
         r = c.post("/ring", data={"pin": "000000"})
     assert "Not available" in r.text
+
+
+def test_the_robot_caller_wins_all_three_desks(c, monkeypatch):
+    monkeypatch.setenv("RING_TO", "+15551112222")
+    _, gid = dial(c)
+    g = server.GAMES[gid]
+    with c.websocket_connect("/robot") as bot:
+        heard = lambda t: bot.send_text(json.dumps({"type": "prompt", "voicePrompt": t, "last": True}))
+        heard("Welcome to Refund Boss")                       # the host: the robot stays quiet
+        for level in (1, 2, 3):
+            with c.websocket_connect(f"/ws/{gid}/{level}") as ws:
+                heard("Booking reference, please?")
+                while True:
+                    prompt(ws, json.loads(bot.receive_text())["token"])
+                    out = reply(ws)
+                    if isinstance(out, dict):
+                        break
+                    heard(out)
+            assert g["plays"][level].won
+            r = c.post(f"/next/{gid}", data={"HandoffData": out["handoffData"]})
+    assert "You cleared 3 of 3 desks" in r.text

@@ -4,7 +4,8 @@
   POST /next/{gid}         <Connect action>: the desk ended (won / settled / skipped / timeout) -> next desk or results
   WS   /ws/{gid}/{level}   ConversationRelay messages (setup, prompt, dtmf, interrupt)
   GET  /                   live board (web), GET /state its data, GET /healthz
-  GET  /ring, POST /ring   the owner's phone is called by the game (PIN, one fixed number)
+  GET  /ring, POST /ring   for the owner, behind a PIN: the game calls one fixed phone, or a robot caller plays it
+  POST /robot, WS /robot   the robot caller: a second ConversationRelay on the other end of a real call
 
 Keypad during a desk: 0 = hint (costs points), 9 = skip this desk.
 Environment (typed by the owner, never committed): TWILIO_AUTH_TOKEN, PUBLIC_HOST, GAME_NUMBER,
@@ -155,6 +156,7 @@ async def voice(request: Request):
     known = KNOWN.setdefault(cid or uuid.uuid4().hex, {"calls": 0, "best": 0, "met": {}, "seat": random.choice(SEATS)})
     gid = uuid.uuid4().hex[:12]
     GAMES[gid] = {"plays": {}, "scores": {}, "seat": known["seat"], "level": 1, "at": time.time(), "over": False,
+                  "cid": cid, "open": 0,
                   "known": {**known, "met": dict(known["met"])}, "ref": known}
     known["calls"] += 1
     intro = INTRO_AGAIN.format(seat=known["seat"], best=known["best"]) if known["best"] else INTRO
@@ -216,6 +218,7 @@ async def ws(websocket: WebSocket, gid: str, level: int):
         return
     await websocket.accept()
     play = GAMES[gid]["plays"][level]
+    GAMES[gid]["open"] = level
     loop = asyncio.get_running_loop()
     queue: asyncio.Queue[tuple[str, float]] = asyncio.Queue()
     began = last_heard = time.time()
@@ -328,6 +331,7 @@ async def ws(websocket: WebSocket, gid: str, level: int):
         pass
     finally:
         ended = True
+        GAMES.get(gid, {})["open"] = 0
         for t in tasks:
             t.cancel()
 
@@ -339,23 +343,80 @@ RING_TRIES: list[float] = []
 
 @app.get("/ring", response_class=HTMLResponse)
 async def ring_page():
-    return ("<!doctype html><meta name=viewport content='width=device-width'><title>Ring me</title><form method=post>"
-            "<label>PIN <input name=pin type=password autocomplete=off></label> <button>Ring my phone</button></form>")
+    return ("<!doctype html><meta name=viewport content='width=device-width'><title>Ring</title>"
+            "<style>body{font:18px/1.6 system-ui;margin:40px auto;max-width:420px;padding:0 20px}button,input{font:inherit;padding:10px 14px;margin:6px 0}</style>"
+            "<h1>Refund Boss, backstage</h1><form method=post><label>PIN<br><input name=pin type=password autocomplete=off></label><br>"
+            "<button name=who value=robot>Let the robot caller play</button><br><button name=who value=me>Ring my phone</button></form>")
 
 
 @app.post("/ring", response_class=HTMLResponse)
-async def ring(pin: str = Form("")):
-    want, to = os.environ.get("RING_PIN", ""), os.environ.get("RING_TO", "")
+async def ring(pin: str = Form(""), who: str = Form("me")):
+    want, owner = os.environ.get("RING_PIN", ""), os.environ.get("RING_TO", "")
     RING_TRIES[:] = [t for t in RING_TRIES if time.time() - t < 600]
-    if len(want) < 6 or not to or len(RING_TRIES) >= 5:
+    if len(want) < 6 or not owner or len(RING_TRIES) >= 5:
         return HTMLResponse("Not available.", status_code=403)
     RING_TRIES.append(time.time())
-    if not hmac.compare_digest(pin, want):
+    if not hmac.compare_digest(pin.encode(), want.encode()):
         return HTMLResponse("Wrong PIN.", status_code=403)
     from twilio.rest import Client
-    client = Client(os.environ["TWILIO_ACCOUNT_SID"], os.environ["TWILIO_AUTH_TOKEN"])
-    await asyncio.to_thread(lambda: client.calls.create(to=to, from_=os.environ["GAME_NUMBER"], url=f"https://{HOST}/voice"))
-    return HTMLResponse("Your phone is about to ring.")
+    client, game = Client(os.environ["TWILIO_ACCOUNT_SID"], os.environ["TWILIO_AUTH_TOKEN"]), os.environ["GAME_NUMBER"]
+    # The robot dials the public number like anyone else, showing the owner's verified phone as caller ID.
+    call = dict(to=game, from_=owner, url=f"https://{HOST}/robot", record=True, recording_channels="dual", time_limit=600) \
+        if who == "robot" else dict(to=owner, from_=game, url=f"https://{HOST}/voice", time_limit=900)
+    try:
+        await asyncio.to_thread(lambda: client.calls.create(**call))
+    except Exception as e:
+        return HTMLResponse("Twilio said no: " + html.escape(getattr(e, "msg", type(e).__name__))[:300], status_code=502)
+    RING_TRIES.pop()
+    return HTMLResponse("The robot is dialing. <a href='/'>Watch the board</a>" if who == "robot" else "Your phone is about to ring.")
+
+
+ROBOT_VOICE = "en-US-Chirp3-HD-Aoede"
+RULE_SAID = {"EU261": "EU 261", "UK261": "UK 261", "CA_APPR": "the Air Passenger Protection Regulations", "US_DOT": "the Department of Transportation rule"}
+
+
+def robot_line(play, turn: int) -> str:
+    """What the robot says next: small talk, a mistake, the right rule, then the winning claim. At desk 3 it interrupts less."""
+    f = winning(play.case)
+    rule = RULE_SAID[f.regime]
+    win = f"Under {rule}, I want a full refund. Not a credit." if f.kind == "refund" else f"Under {rule}, you owe me {money(f)}."
+    script = {1: ["Hi Margo. I don't have it with me, but you owe me money.", "A voucher? No. I want one hundred euros under E U 261.", win],
+              2: ["Hi Dale. It was crew scheduling, not safety.", f"I looked it up. It's {rule}.", win],
+              3: ["I want my money back.", win]}[play.desk.level]
+    return script[min(turn, len(script) - 1)]
+
+
+@app.post("/robot")
+async def robot(request: Request):
+    if not await _valid(request):
+        return Response(status_code=403)
+    return _xml(f"<Connect><ConversationRelay url={quoteattr(f'wss://{HOST}/robot')} ttsProvider=\"Google\" voice=\"{ROBOT_VOICE}\" "
+                f"transcriptionProvider=\"Deepgram\" speechModel=\"nova-3-general\" interruptible=\"none\" /></Connect>")
+
+
+@app.websocket("/robot")
+async def robot_ws(websocket: WebSocket):
+    if not _valid_ws(websocket):
+        await websocket.close(code=1008)
+        return
+    await websocket.accept()
+    cid, turns = _caller_id(os.environ.get("RING_TO", "")), {}
+    try:
+        while True:
+            msg = json.loads(await websocket.receive_text())
+            if msg.get("type") != "prompt" or not msg.get("last", True):
+                continue
+            g = next((x for x in reversed(list(GAMES.values())) if x["cid"] == cid and not x["over"]), None)
+            if not g or not g["open"]:      # the host is talking
+                continue
+            play = g["plays"][g["open"]]
+            if play.over:
+                continue
+            n = turns.get(g["open"], 0)
+            turns[g["open"]] = n + 1
+            await websocket.send_text(json.dumps({"type": "text", "token": robot_line(play, n), "last": True}))
+    except WebSocketDisconnect:
+        pass
 
 
 # ---------- the live board ----------

@@ -53,19 +53,21 @@ Three things follow from that order:
 - Webhooks and the WebSocket check `X-Twilio-Signature`; calls are limited per caller and per day.
 
 **Privacy:** the board shows a seat number and the referee's decisions, never a phone number or the caller's words.
-Returning callers are matched by a salted hash that is lost when the server restarts. Nothing is recorded.
+Returning callers are matched by a salted hash that is lost when the server restarts. Calls are not recorded; only the owner's own robot rehearsals are.
 
 ## Run it
 
 ```bash
 pip install -r requirements.txt
-python -m pytest -q                 # 53 tests: listening, referee, a misbehaving actor, whole calls
+python -m pytest -q                 # 54 tests: listening, referee, a misbehaving actor, whole calls
 python -m app.play                  # play in the terminal (works without any key); --auto for a scripted run
 export LLM_API_KEY=...              # Groq key (default openai/gpt-oss-120b), or ANTHROPIC_API_KEY: the characters improvise
 ```
 
 On the phone: set `PUBLIC_HOST`, `TWILIO_AUTH_TOKEN` and `GAME_NUMBER`, run `uvicorn app.server:app`, point the number's
 voice webhook to `https://PUBLIC_HOST/voice`, and set the TwiML Bin as the fallback. `render.yaml` deploys it on Render.
+`/ring` is the owner's backstage door (PIN): it rings one fixed phone, or sends a robot caller, itself a second
+ConversationRelay session, to dial the public number and play all three desks over a real call.
 
 ## Honest limits
 
