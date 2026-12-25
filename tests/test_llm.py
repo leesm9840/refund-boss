@@ -12,6 +12,7 @@ def sse(*words):
 
 @pytest.fixture
 def env(monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     monkeypatch.setenv("LLM_API_KEY", "k1")
     monkeypatch.setenv("LLM_MODELS", "a,b")
     llm.RESTING.clear()
@@ -22,9 +23,9 @@ def env(monkeypatch):
 def run(answers, asked):
     def handler(request):
         m = json.loads(request.content)["model"]
-        asked.append((request.url.host, m, request.headers["authorization"]))
+        asked.append((request.url.host, m, request.headers.get("authorization") or request.headers["x-api-key"]))
         return answers(m)
-    return llm.openai_compat_llm(transport=httpx.MockTransport(handler))
+    return llm.chain_llm(transport=httpx.MockTransport(handler))
 
 
 def test_a_model_at_its_limit_rests_and_the_next_one_speaks(env, capsys):
@@ -54,3 +55,16 @@ def test_a_second_service_takes_over_with_its_own_key(env):
     assert "".join(call("s", [])) == "Hi."
     assert asked[-1] == ("second.example", "c", "Bearer k2")
     assert asked[0][2] == "Bearer k1"
+
+
+def test_claude_goes_first_and_the_free_models_take_over_when_its_credit_ends(env):
+    env.setenv("ANTHROPIC_API_KEY", "kc")
+    said = "".join("event: x\ndata: " + json.dumps(d) + "\n\n" for d in (
+        {"type": "message_start"}, {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "Oh. "}},
+        {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "You."}},
+        {"type": "message_delta", "delta": {"stop_reason": "end_turn"}}, {"type": "message_stop"}))
+    asked = []
+    assert "".join(run(lambda m: httpx.Response(200, text=said), asked)("s", [{"role": "user", "content": "hi"}])) == "Oh. You."
+    assert asked == [("api.anthropic.com", "claude-haiku-5-5", "kc")]
+    broke = run(lambda m: httpx.Response(400, text="credit balance is too low") if "claude" in m else httpx.Response(200, text=sse("Hm.")), asked)
+    assert "".join(broke("s", [])) == "Hm." and asked[-1][1] == "a"

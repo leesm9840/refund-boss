@@ -25,7 +25,7 @@ The agents talk about you to each other, and if you call again they remember you
 - **Twilio ConversationRelay**, one session per desk, so each character has their own voice. Replies are streamed sentence
   by sentence. Speech hints help it catch "EU 261" and "APPR". Interruptions stop the agent, who then reacts to being cut
   off. **handoffData** and the `<Connect action>` webhook carry the caller from desk to desk. **DTMF** gives hints and skips.
-- FastAPI and WebSockets, gpt-oss-120b on Groq or Claude, signature-checked webhooks, limits per caller and per day.
+- FastAPI and WebSockets, Claude Haiku 5.5 with open models on Groq as backup, signature-checked webhooks, limits per caller and per day.
 
 ## Challenges we ran into
 
@@ -39,7 +39,7 @@ The agents talk about you to each other, and if you call again they remember you
 ## Accomplishments that we're proud of
 
 You can lose by being polite. Accept the voucher and Margo thanks you for keeping her record intact.
-57 tests cover every case, including an actor that tries to give the money away.
+58 tests cover every case, including an actor that tries to give the money away.
 
 ## What we learned
 

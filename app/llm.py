@@ -10,25 +10,18 @@ from functools import lru_cache
 from typing import Callable, Iterator
 
 
-def anthropic_llm(model: str | None = None) -> Callable:
-    import anthropic
-    client = anthropic.Anthropic(api_key=os.environ["ANTHROPIC_API_KEY"], timeout=4, max_retries=0)
-    model = model or os.environ.get("LLM_MODEL", "claude-haiku-5-5")
-
-    def call(system, messages) -> Iterator[str]:
-        with client.messages.stream(model=model, max_tokens=120, system=system, messages=messages) as s:
-            yield from s.text_stream
-    return call
-
-
 RESTING: dict[tuple, float] = {}        # (service, model): do not ask before this time
 
 
 def providers() -> list[dict]:
     """The models to try, best first. Free tiers cap requests per model per day, so several models share the work.
-    LLM_API_KEY, LLM_BASE_URL and LLM_MODELS describe the first service (default Groq); LLM2_* an optional second one."""
+    ANTHROPIC_API_KEY puts Claude first (CLAUDE_MODEL, default claude-haiku-5-5). LLM_API_KEY, LLM_BASE_URL and LLM_MODELS
+    describe an OpenAI-compatible service (default Groq); LLM2_* an optional further one."""
     groq = "openai/gpt-oss-120b,qwen/qwen3.8-27b,openai/gpt-oss-20b"
     out = []
+    if os.environ.get("ANTHROPIC_API_KEY"):
+        out.append({"key": os.environ["ANTHROPIC_API_KEY"], "base": "https://api.anthropic.com/v1",
+                    "model": os.environ.get("CLAUDE_MODEL", "claude-haiku-5-5"), "claude": True})
     for p, base, models in (("LLM_", "https://api.groq.com/openai/v1", groq), ("LLM2_", "", "")):
         key, base = os.environ.get(p + "API_KEY"), os.environ.get(p + "BASE_URL", base).rstrip("/")
         for m in (os.environ.get(p + "MODELS", models)).split(","):
@@ -37,8 +30,8 @@ def providers() -> list[dict]:
     return out
 
 
-def openai_compat_llm(model: str | None = None, transport=None) -> Callable:
-    """OpenAI-compatible chat APIs, tried in order. A model that says "too many requests" rests for as long as it asks,
+def chain_llm(model: str | None = None, transport=None) -> Callable:
+    """Streams from the first model that answers. A model that says "too many requests" rests for as long as it asks,
     so the next turns do not waste time on it: a live caller must not hear a pause. If every model is resting, the game
     speaks the character's written line."""
     import httpx
@@ -53,16 +46,10 @@ def openai_compat_llm(model: str | None = None, transport=None) -> Callable:
             if RESTING.get(who, 0) > time.time():
                 why.append(f"{name} resting")
                 continue
-            body = {"model": p["model"], "stream": True, "max_tokens": 400, "temperature": 0.7,
-                    "messages": [{"role": "system", "content": system}, *messages]}
-            if "gpt-oss" in p["model"]:  # reasoning models: little or no thinking, so the voice answers fast
-                body["reasoning_effort"] = "low"
-            elif "qwen3" in p["model"]:
-                body["reasoning_effort"] = "none"
+            url, headers, body = _request(p, system, messages)
             spoke = False
             try:
-                with client.stream("POST", p["base"] + "/chat/completions", json=body,
-                                   headers={"Authorization": "Bearer " + p["key"]}) as r:
+                with client.stream("POST", url, json=body, headers=headers) as r:
                     if r.status_code >= 400:
                         r.read()
                         why.append(f"{name} {r.status_code}{_limit(r.text)}")
@@ -76,7 +63,10 @@ def openai_compat_llm(model: str | None = None, transport=None) -> Callable:
                         if not line.startswith("data:") or line.strip() == "data: [DONE]":
                             continue
                         d = json.loads(line[5:])
-                        text = ((d.get("choices") or [{}])[0].get("delta") or {}).get("content")
+                        if p.get("claude"):
+                            text = (d.get("delta") or {}).get("text")
+                        else:
+                            text = ((d.get("choices") or [{}])[0].get("delta") or {}).get("content")
                         if text:
                             spoke = True
                             yield text
@@ -91,6 +81,20 @@ def openai_compat_llm(model: str | None = None, transport=None) -> Callable:
                 RESTING[who] = time.time() + 20
         raise RuntimeError("; ".join(why) or "no model")
     return call
+
+
+def _request(p: dict, system: str, messages: list) -> tuple[str, dict, dict]:
+    """Address, headers and body. Little or no thinking everywhere, so the voice answers fast."""
+    body = {"model": p["model"], "stream": True, "max_tokens": 400}
+    if p.get("claude"):
+        return (p["base"] + "/messages", {"x-api-key": p["key"], "anthropic-version": "2023-06-01"},
+                {**body, "system": system, "messages": messages, "thinking": {"type": "disabled"}})
+    body |= {"temperature": 0.7, "messages": [{"role": "system", "content": system}, *messages]}
+    if "gpt-oss" in p["model"]:
+        body["reasoning_effort"] = "low"
+    elif "qwen3" in p["model"]:
+        body["reasoning_effort"] = "none"
+    return p["base"] + "/chat/completions", {"Authorization": "Bearer " + p["key"]}, body
 
 
 def _limit(text: str) -> str:
@@ -108,6 +112,4 @@ def written_only() -> Callable:
 
 @lru_cache
 def default_llm(model: str | None = None) -> Callable:
-    if os.environ.get("LLM_API_KEY"):
-        return openai_compat_llm(model)
-    return anthropic_llm(model) if os.environ.get("ANTHROPIC_API_KEY") else written_only()
+    return chain_llm(model) if providers() else written_only()

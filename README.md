@@ -60,9 +60,9 @@ Returning callers are matched by a salted hash that is lost when the server rest
 
 ```bash
 pip install -r requirements.txt
-python -m pytest -q                 # 57 tests: listening, referee, a misbehaving actor, whole calls
+python -m pytest -q                 # 58 tests: listening, referee, a misbehaving actor, whole calls
 python -m app.play                  # play in the terminal (works without any key); --auto for a scripted run
-export LLM_API_KEY=...              # Groq key (default openai/gpt-oss-120b), or ANTHROPIC_API_KEY: the characters improvise
+export ANTHROPIC_API_KEY=...        # Claude Haiku 5.5 plays the agents; LLM_API_KEY (Groq) takes over if it cannot
 ```
 
 On the phone: set `PUBLIC_HOST`, `TWILIO_AUTH_TOKEN` and `GAME_NUMBER`, run `uvicorn app.server:app`, point the number's
