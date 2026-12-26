@@ -160,6 +160,30 @@ DESKS = (
 )
 
 
+# Further written lines, so that a character without a model does not say the same sentence twice in a row.
+MORE_LINES = {
+    1: {'chat': ('I hear you, I truly do. The voucher comes in a very nice envelope.', 'Thirty years on this desk, and the voucher has never let me down.'),
+        'no_rule': ('Everyone wants a number. Hardly anyone brings a rule. Which one is yours?', 'And who says so, dear? Give me the name of the rule.'),
+        'partial': ('So you did your reading. And what does it say I owe you?',),
+        'wrong_rule': ('A good book, that one. Not for this flight, though.',),
+        'high': ('Still too rich for my blood. Lower.',),
+        'low': ('You are underselling yourself, dear. Higher.',)},
+    2: {'chat': ("Weather's something else today, eh? So, about those two thousand points.", 'I sure do feel for ya. Points never expire, you know. Well, mostly.'),
+        'no_rule': ("Happy to look it up, friend. What's the rule called?", "I'd need the name of a rule for that one. Got one handy?"),
+        'partial': ("Yep, that's the book on my desk too. What's the number in there?",),
+        'wrong_rule': ('Good rule, wrong neighbourhood. Think about where you were flying.',),
+        'high': ('Easy there, friend. Still a touch high.',),
+        'low': ('Aw, aim a little higher than that.',)},
+    3: {'chat': ('Noted. The credit is still the fastest option on my screen.', 'I have a queue. Credit, or do you have a regulation for me?'),
+        'no_rule': ('Citation needed. Which rule?', 'Without a regulation this is a conversation, not a claim.'),
+        'partial': ('Yes, that one applies. State your request.',),
+        'partial_refund': ('That rule applies. State exactly what you want back.',),
+        'wrong_rule': ('Different jurisdiction. Next attempt.',),
+        'high': ('Still above the figure.',),
+        'low': ('Still below the figure.',)},
+}
+
+
 def story(case: dict) -> str:
     """One-sentence case recap with no amounts or rule names (the player has to work those out)."""
     route = f"{CITY.get(case['origin'], case['origin'])} to {CITY.get(case['destination'], case['destination'])}"
@@ -250,6 +274,7 @@ class Play:
     improvised: bool = False                    # the last line came from the model, not from the script
     log: list = field(default_factory=list)     # referee decisions, for the live board (never the caller's words)
     messages: list = field(default_factory=list)
+    used: dict = field(default_factory=dict)    # how often each written line has been spoken
     notes: list = field(default_factory=list)   # things that happened between turns (hint, interruption)
 
     @property
@@ -346,7 +371,9 @@ class Play:
     # ---- the actor's part ----
 
     def written(self, key: str) -> str:
-        return self.desk.lines[key].format(money=money(winning(self.case)))
+        lines = (self.desk.lines[key], *MORE_LINES[self.desk.level].get(key, ()))
+        n = self.used[key] = self.used.get(key, -1) + 1
+        return lines[n % len(lines)].format(money=money(winning(self.case)))
 
     def _off_script(self, sentence: str, key: str, said: str) -> bool:
         """The actor gave in without the referee, or leaked the answer."""

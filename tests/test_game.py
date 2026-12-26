@@ -2,7 +2,7 @@ import itertools
 
 import pytest
 
-from app.game import DESKS, Play, check_claim, lesson, sentences, story, winning
+from app.game import DESKS, Play, check_claim, lesson, new_play, sentences, story, winning
 from app.listen import digits, hear
 
 ALL = [(d, c) for d in DESKS for c in d.cases]
@@ -161,3 +161,29 @@ def test_stage_directions_are_never_spoken():
     assert clean("Chuckle, look, I'm just an agent.") == "look, I'm just an agent."
     assert clean("Beating me takes work.") == "Beating me takes work."
     assert clean("Typing. Typing. Hm.") == "Hm."
+
+
+@pytest.mark.parametrize("said, amount", [("UK two sixty one, five twenty pounds", 520), ("U.K. 261 three fifty pounds", 350),
+                                          ("APPR, eighteen hundred dollars", 1800), ("APPR twenty four hundred dollars", 2400),
+                                          ("APPR nine hundred dollars", 900), ("EU 261 two fifty euros", 250)])
+def test_amounts_the_way_people_say_them(said, amount):
+    assert hear(said).amount == amount
+
+
+def test_sure_why_not_is_a_yes_and_give_me_the_voucher_is_taking_it():
+    assert hear("sure, why not").yes and not hear("sure, why not").no
+    assert hear("fine, give me the voucher").takes_offer
+    assert not hear("don't give me a voucher").takes_offer
+
+
+def test_without_a_model_nobody_repeats_a_line_in_a_row():
+    for d in DESKS:
+        play = new_play(d.level, lambda *_: iter(()))
+        for said in ("hello there", "you owe me three hundred dollars"):
+            lines = ["".join(play.turn(said)) for _ in range(3)]
+            assert len(set(lines)) == 3, lines
+        # no written line may give the answer away
+        for case in d.cases:
+            play.case = dict(case)
+            for key in ("chat", "no_rule", "partial", "partial_refund", "wrong_rule", "high", "low"):
+                assert not any(play._off_script(play.written(key), key, "") for _ in range(4)), (d.agent, key)

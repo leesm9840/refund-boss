@@ -73,3 +73,10 @@ def test_claude_goes_first_and_the_free_models_take_over_when_its_credit_ends(en
 def test_a_name_without_a_value_is_not_a_service(env):
     env.setenv("ANTHROPIC_API_KEY", " ")
     assert [p["model"] for p in llm.providers()] == ["a", "b"]
+
+
+def test_a_service_without_credit_is_left_alone_for_the_rest_of_the_call(env):
+    import time
+    call = run(lambda m: httpx.Response(400, text="Your credit balance is too low") if m == "a" else httpx.Response(200, text=sse("Hm.")), [])
+    assert "".join(call("s", [])) == "Hm."
+    assert llm.RESTING[("https://api.groq.com/openai/v1", "a")] > time.time() + 1800

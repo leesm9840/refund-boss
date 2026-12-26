@@ -57,7 +57,9 @@ def chain_llm(model: str | None = None, transport=None) -> Callable:
                             pause = float(r.headers.get("retry-after", 30))
                         except ValueError:
                             pause = 30
-                        RESTING[who] = time.time() + (min(pause, 3600) if r.status_code == 429 else 60)
+                        # no credit left or a dead key does not mend itself within a call: stop knocking on that door
+                        gone = r.status_code in (401, 402, 403) or "credit balance" in r.text
+                        RESTING[who] = time.time() + (min(pause, 3600) if r.status_code == 429 else 3600 if gone else 60)
                         continue
                     for line in r.iter_lines():
                         if not line.startswith("data:") or line.strip() == "data: [DONE]":

@@ -84,7 +84,7 @@ def _regime(s: str) -> str:
         return "UK261" if uk else "EU261"
     if uk and re.search(RULE, s):
         return "UK261"
-    if re.search(r"\ba\s?\.?\s?p\s?\.?\s?p\s?\.?\s?r\b|air passenger protection|passenger protection", s) or \
+    if re.search(r"\ba\s?\.?\s?p\s?\.?\s?p\s?\.?\s?r\b|\ba double p r\b|air passenger protection|passenger protection", s) or \
             (re.search(r"\bcanad\w+\b", s) and re.search(RULE, s)):
         return "CA_APPR"
     if re.search(r"\bd\s?\.?\s?o\s?\.?\s?t\b|department of transport\w*|transportation department|\b14 c\s?f\s?r\b|\bautomatic refund\b", s):
@@ -109,6 +109,7 @@ def _amount(s: str, expecting: bool) -> float | None:
     s = re.sub(R261 + r"|\b2004\b|\b2019\b|\b14 c\s?f\s?r( part)?( 260)?|\b260\b", " ", s)
     s = re.sub(r"\d+(?:\.\d+)?\s*(?:hours?|hrs?|minutes?|mins?|days?|months?|years?|km|kilomet\w+|miles?|percent|%|points?)\b", " ", s)
     s = re.sub(r"[$€£]\s*", " $", s)
+    s = re.sub(r"\b([1-9]) ([2-9]\d)(?= (?:euros?|eur|pounds?|gbp|quid|canadian|cad|dollars?|bucks|usd)\b)", r"\1\2", s)     # "five twenty pounds"
     money = re.findall(r"\$(\d+(?:\.\d+)?)|(\d+(?:\.\d+)?)\s*(?:euros?|eur|pounds?|gbp|quid|sterling|canadian|cad|dollars?|bucks|usd|us dollars?)\b", s)
     if money:
         return float(next(x for x in money[-1] if x))
@@ -126,9 +127,9 @@ def hear(text: str, expecting_amount: bool = False) -> Heard:
     m = re.search(r"\brefund\w*|\bmoney back\b|\bcash back\b|\breimburs\w+|\b(?:full|my|the|get|the full) fare\b|\bback to my card\b", s)
     if m and not re.search(r"\b(?:don't|do not) (?:want|need) (?:a |my |the |any )?" + re.escape(m[0]), s):
         h.refund = True
-    accept = re.search(r"\b(?:take|accept|have|love|settle for|go with|happy with)\b[^.?!]{0,25}?\b" + OFFER, s) or \
+    accept = re.search(r"\b(?:take|accept|have|give me|gimme|love|settle for|go with|happy with)\b[^.?!]{0,25}?\b" + OFFER, s) or \
         re.search(OFFER + r"[^.?!]{0,20}\b(?:sounds good|is fine|works|is great|will do)\b", s)
     h.takes_offer = bool(accept) and not re.search(r"\b" + NEG + r"\b", s) and not h.regime
     h.yes = bool(re.search(r"^\W*(?:yes|yeah|yep|yup|sure|okay|ok|fine|deal|correct|i do|absolutely|please do)\b", s))
-    h.no = bool(re.search(r"\b(?:no|nope|nah|never|wait|absolutely not|not)\b", s))
+    h.no = bool(re.search(r"\b(?:no|nope|nah|never|wait|absolutely not|not)\b", re.sub(r"\bwhy not\b|\bno problem\b", " ", s)))
     return h
