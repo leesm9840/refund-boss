@@ -92,8 +92,8 @@ The caller is our robot; the agents are Claude Haiku 5.5. [`docs/demo.mp4`](docs
 
 ## Related
 
-The rules engine is shared with [Hold the Line](https://github.com/leesm9840/hold-the-line) (Track 1),
-an assistant that phones the airline for you. Refund Boss is a separate game built for this track:
+The rules engine is shared with [Hold the Line](https://github.com/leesm9840/hold-the-line),
+another project of mine, not entered in the hackathon: an assistant that phones the airline for you. Refund Boss is a separate game:
 three characters, a referee, scoring, hints and a scoreboard.
 
 License: Apache-2.0
