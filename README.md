@@ -78,7 +78,7 @@ ConversationRelay session, to dial the public number and play all three desks ov
 ## Hear it
 
 [`docs/full_call.mp3`](docs/full_call.mp3) is one whole call of 26 December 2026, uncut, straight from Twilio's recorder.
-The caller is our robot; the agents are Claude Haiku 5.5. The demo video is made from this call.
+The caller is our robot; the agents are Claude Haiku 5.5. [`docs/demo.mp4`](docs/demo.mp4), the demo video, is made from this call.
 
 ## Honest limits
 
