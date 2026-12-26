@@ -195,7 +195,7 @@ async def next_desk(gid: str, request: Request):
     g["ref"]["met"][level] = play.won
     pts = g["scores"][level] = play.score()
     if play.won:
-        out = _say(f"Desk cleared. {pts} points. {lesson(play.case)}")
+        out = _say("Desk cleared.") + _say(f"{pts} points. {lesson(play.case)}")     # short first: it starts sooner
     elif play.settled:
         out = _say(f"You took the offer. You were owed {money(winning(play.case))}. {lesson(play.case)}")
     else:
@@ -353,7 +353,7 @@ async def ws(websocket: WebSocket, gid: str, level: int):
                 agent.update(on=on, spoke=agent["spoke"] or on, at=time.time())
             elif kind == "info" and "played" in str(msg.get("name", "")).lower():
                 agent["played"] = (agent["played"] + " " + str(msg.get("value", "")))[-2000:]
-            if kind == "info" and (play.over or level == 1):       # timing only, to tune the pauses: never what was said
+            if kind == "info" and play.over:       # timing only, to tune the pauses: never what was said
                 print(f"desk {level}: {msg.get('name')} {str(msg.get('value'))[:3] if 'Speaking' in str(msg.get('name')) else ''} at {time.time() - began:.1f}", flush=True)
             if ended or play.over or ruled:
                 continue

@@ -51,7 +51,8 @@ Three things follow from that order:
   server when the agent's voice has stopped, so her last line is never clipped.
 - **The referee can rule early.** Interim transcripts (`partialPrompts`) go to the referee, not to the model. Once your words
   hold the right rule and the right amount and you have gone quiet for half a second, the desk is decided, before the
-  turn has formally ended. Her concession is sent as not interruptible: you earned it.
+  turn has formally ended. Her concession is sent as not interruptible: you earned it. In the recorded call below the
+  agents gave in 2.4, 0.4 and 0.1 seconds after the caller's last word; before this change it took about five.
 - **DTMF** for hints (0) and skips (9). The third hint always gives a sentence that wins, so nobody hangs up stuck.
 - **When things go wrong:** a silent caller gets two nudges, a dropped session returns to the same desk, a desk ends after
   three and a half minutes, and a sleeping server is covered by a fallback TwiML Bin that puts you on hold (`docs/twiml_fallback.xml`).
@@ -73,6 +74,11 @@ On the phone: set `PUBLIC_HOST`, `TWILIO_AUTH_TOKEN` and `GAME_NUMBER`, run `uvi
 voice webhook to `https://PUBLIC_HOST/voice`, and set the TwiML Bin as the fallback. `render.yaml` deploys it on Render.
 `/ring` is the owner's backstage door (PIN): it rings one fixed phone, or sends a robot caller, itself a second
 ConversationRelay session, to dial the public number and play all three desks over a real call.
+
+## Hear it
+
+[`docs/full_call.mp3`](docs/full_call.mp3) is one whole call of 26 December 2026, uncut, straight from Twilio's recorder.
+The caller is our robot; the agents are Claude Haiku 5.5. The demo video is made from this call.
 
 ## Honest limits
 

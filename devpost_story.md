@@ -37,7 +37,7 @@ The agents talk about you to each other, and if you call again they remember you
   referee or leaks the answer, the character's own written line is spoken instead.
 - **The best moment was the slowest.** Say the winning sentence and nothing happened for five seconds: the turn had to end,
   the session had to close, and only then was the concession read out. Now the referee, being plain code, rules on the words
-  as they arrive, and the agent gives in inside the same session, in one uninterruptible line.
+  as they arrive, and the agent gives in inside the same session, in one uninterruptible line: 2.4, 0.4 and 0.1 seconds after the caller's last word in the call you hear in the video.
 - **Testing by phone.** We built a caller. `/ring` sends a robot, a second ConversationRelay session, to dial the public number
   and play all three desks. It cuts in on purpose once per game. It found the pauses, the clipped sentences and an agent who said "smirks" aloud.
 - **Dead air.** Rate limits, silence, dropped sessions and a sleeping server each have a spoken answer. The last one puts you on hold, which suits an airline.
