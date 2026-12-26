@@ -142,7 +142,7 @@ def desk_twiml(gid: str, level: int, ears: str = FLUX) -> str:
               f"<ConversationRelay url={quoteattr(url)} welcomeGreeting={quoteattr(greeting)} ttsProvider=\"Google\" "
               f"voice={quoteattr(d.voice)} transcriptionProvider=\"Deepgram\" {ears} "
               f"hints={quoteattr(STT_HINTS)} interruptible=\"any\" ignoreBackchannel=\"true\" dtmfDetection=\"true\" "
-              f"reportInputDuringAgentSpeech=\"dtmf\" partialPrompts=\"true\" events=\"speaker-events\" /></Connect>")
+              f"reportInputDuringAgentSpeech=\"dtmf\" partialPrompts=\"true\" events=\"speaker-events tokens-played\" /></Connect>")
 
 
 @app.api_route("/healthz", methods=["GET", "HEAD"])
@@ -232,7 +232,7 @@ async def ws(websocket: WebSocket, gid: str, level: int):
     ended = busy = False
     nudges = 0
     ruled, partial, early = False, "", None     # the referee may rule before the caller's turn has formally ended
-    agent = {"spoke": False, "on": False, "at": 0.0}
+    agent = {"spoke": False, "on": False, "at": 0.0, "played": ""}
 
     async def send(obj: dict):
         if not ended:
@@ -242,13 +242,21 @@ async def ws(websocket: WebSocket, gid: str, level: int):
         # Nobody talks over a concession: it is what the caller has been working for.
         await send({"type": "text", "token": token, "last": last, **({"interruptible": False} if final else {})})
 
-    async def spoken_out(words: int):
-        """Wait until the agent's voice has stopped. Without speaker events, for as long as the words take to say."""
-        limit = time.time() + SPEECH_LEAD + words * SPEECH_WORD
-        while time.time() < limit and not ended:
+    async def spoken_out(line: str):
+        """Wait until the last line has been heard: Twilio reports what it has played and when the voice stops, whichever
+        comes first. Without either, for as long as the words take to say."""
+        letters = lambda t: "".join(ch for ch in t.lower() if ch.isalnum())
+        start, why = time.time(), "clock"
+        while time.time() < start + SPEECH_LEAD + len(line.split()) * SPEECH_WORD and not ended:
             await asyncio.sleep(0.05)
+            if letters(line)[-12:] in letters(agent["played"]):
+                why = "played"
+                await asyncio.sleep(0.2)
+                break
             if agent["spoke"] and not agent["on"] and time.time() - agent["at"] > 0.35:
-                return
+                why = "voice stopped"
+                break
+        print(f"desk {level}: last line heard after {time.time() - start:.1f} s ({why})", flush=True)
 
     async def end(reason: str):
         nonlocal ended
@@ -277,7 +285,7 @@ async def ws(websocket: WebSocket, gid: str, level: int):
                 first = int((time.time() - at) * 1000)
             parts.append(s)
             if play.over and len(parts) == 1:
-                agent.update(spoke=False, at=time.time())
+                agent.update(spoke=False, at=time.time(), played="")
             if play.over or mine == epoch:
                 await text(s + " ", False, play.over)
         await job
@@ -286,7 +294,7 @@ async def ws(websocket: WebSocket, gid: str, level: int):
         print(f"desk {level}: {first} ms, {'improvised' if play.improvised else 'written line'}", flush=True)
         if play.over:
             await text("", True, True)
-            await spoken_out(len(" ".join(parts).split()))
+            await spoken_out(" ".join(parts))
             await end("won" if play.won else "settled")
         elif mine == epoch:
             await text("", True)
@@ -343,6 +351,10 @@ async def ws(websocket: WebSocket, gid: str, level: int):
             if kind == "info" and msg.get("name") == "agentSpeaking":
                 on = str(msg.get("value")).lower() in ("on", "true")
                 agent.update(on=on, spoke=agent["spoke"] or on, at=time.time())
+            elif kind == "info" and "played" in str(msg.get("name", "")).lower():
+                agent["played"] = (agent["played"] + " " + str(msg.get("value", "")))[-2000:]
+            if kind == "info" and (play.over or level == 1):       # timing only, to tune the pauses: never what was said
+                print(f"desk {level}: {msg.get('name')} {str(msg.get('value'))[:3] if 'Speaking' in str(msg.get('name')) else ''} at {time.time() - began:.1f}", flush=True)
             if ended or play.over or ruled:
                 continue
             if kind == "prompt" and not msg.get("last", True):
@@ -463,6 +475,7 @@ async def replay():
     return REPLAY
 
 
+ROBOT_NAG = 8.0         # seconds without an answer before it speaks again
 ROBOT_WAIT = 1.4        # seconds of quiet before the robot answers: an agent pauses between sentences
 
 
@@ -476,7 +489,8 @@ async def robot_ws(websocket: WebSocket):
     await websocket.accept()
     cid, turns, waiting = _caller_id(os.environ.get("RING_TO", "")), {}, None
     camera = asyncio.create_task(film())
-    voiced, events = True, False                # has the agent's voice started again since our last line?
+    voiced, events = True, False                # has the agent's voice been heard since our last line ended?
+    mine, last_sent = False, 0.0                # are we speaking ourselves?
     talking, heard, seen = False, 0, set()      # heard: the desk whose agent has said something since our last line
 
     def playing():
@@ -485,7 +499,7 @@ async def robot_ws(websocket: WebSocket):
         return play if play and not play.over and time.time() - g["opened"] > ROBOT_WAIT else None
 
     async def answer(level: int):
-        nonlocal heard, voiced
+        nonlocal heard, voiced, last_sent
         # At desk 2 its second line cuts in on purpose, so every rehearsal also tests an interruption.
         cut_in = (level, turns.get(level, 0)) == (2, 1)
         await asyncio.sleep(0 if cut_in else ROBOT_WAIT)
@@ -493,8 +507,18 @@ async def robot_ws(websocket: WebSocket):
         if play and play.desk.level == level and heard == level:
             n, heard = turns.get(level, 0), 0
             turns[level] = n + 1
+            last_sent = time.time()
             voiced = not events     # a late transcript of what the agent said before is not a reply to this line
             await websocket.send_text(json.dumps({"type": "text", "token": robot_line(play, n), "last": True}))
+
+    async def nag(since: float):
+        """No answer to our last line for a while: say the next one."""
+        nonlocal heard
+        await asyncio.sleep(ROBOT_NAG)
+        play = playing()
+        if play and since == last_sent and not talking and not mine and turns.get(play.desk.level):
+            heard = play.desk.level
+            await answer(heard)
 
     try:
         while True:
@@ -505,6 +529,12 @@ async def robot_ws(websocket: WebSocket):
                 if (name, on) not in seen:
                     seen.add((name, on))
                     print("robot hears:", name, str(msg.get("value"))[:20], flush=True)
+                if name == "agentSpeaking":     # our own voice: whatever they said over it is no reply to it
+                    if mine and not on:
+                        heard, voiced = 0, talking
+                        asyncio.create_task(nag(last_sent))
+                    mine = on
+                    continue
                 if name != "clientSpeaking":
                     continue
                 talking, events, voiced = on, True, voiced or on
@@ -515,7 +545,7 @@ async def robot_ws(websocket: WebSocket):
                 continue
             if waiting and not waiting.done():
                 waiting.cancel()
-            if play and voiced and heard == play.desk.level and (not talking or (heard, turns.get(heard, 0)) == (2, 1)):
+            if play and voiced and not mine and heard == play.desk.level and (not talking or (heard, turns.get(heard, 0)) == (2, 1)):
                 waiting = asyncio.create_task(answer(heard))
     except WebSocketDisconnect:
         pass

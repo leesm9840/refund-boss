@@ -308,7 +308,7 @@ class Play:
         if v == "correct":
             self.won = True
             self._note("correct", h, regime)
-            return "correct", f"CONCEDE. They are right. Pay {money(winning(self.case))} with grudging respect, in character, two short sentences."
+            return "correct", f"CONCEDE. They are right. Pay {money(winning(self.case))} with grudging respect, in character. Two short sentences, eighteen words at most, the amount included."
         if v == "partial":
             new = not self.regime
             self.regime = regime

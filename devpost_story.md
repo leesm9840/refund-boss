@@ -45,7 +45,7 @@ The agents talk about you to each other, and if you call again they remember you
 ## Accomplishments that we're proud of
 
 You can lose by being polite. Accept the voucher and Margo thanks you for keeping her record intact.
-67 tests cover every case, including an actor that tries to give the money away.
+69 tests cover every case, including an actor that tries to give the money away.
 
 ## What we learned
 

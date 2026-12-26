@@ -275,3 +275,38 @@ def test_the_robot_does_not_answer_a_late_transcript(c, monkeypatch):
         assert said == [0]
         voice("on"), words("Too low."), voice("off")
         assert json.loads(bot.receive_text())["token"] == "line 1"
+
+
+def test_what_was_played_also_closes_the_desk(c, monkeypatch):
+    monkeypatch.setattr(server, "SPEECH_LEAD", 5)
+    _, gid = dial(c)
+    with c.websocket_connect(f"/ws/{gid}/1") as ws:
+        prompt(ws, right(gid))
+        while not json.loads(ws.receive_text())["last"]:
+            pass
+        start = time.time()
+        for piece in ("Oh, please.", "Take the voucher."):
+            ws.send_text(json.dumps({"type": "info", "name": "tokensPlayed", "value": piece}))
+        assert json.loads(ws.receive_text())["type"] == "end" and time.time() - start < 1
+
+
+def test_the_robot_ignores_words_spoken_over_its_own(c, monkeypatch):
+    monkeypatch.setenv("RING_TO", "+15551112222")
+    monkeypatch.setattr(server, "ROBOT_WAIT", 0.1), monkeypatch.setattr(server, "ROBOT_NAG", 0.8)
+    _, gid = dial(c)
+    said = []
+    monkeypatch.setattr(server, "robot_line", lambda play, n: said.append(n) or f"line {n}")
+    with c.websocket_connect("/robot") as bot, c.websocket_connect(f"/ws/{gid}/1"):
+        event = lambda who, v: bot.send_text(json.dumps({"type": "info", "name": who, "value": v}))
+        words = lambda s: bot.send_text(json.dumps({"type": "prompt", "voicePrompt": s, "last": True}))
+        time.sleep(0.15)
+        event("clientSpeaking", "on"), words("Booking reference?"), event("clientSpeaking", "off")
+        assert json.loads(bot.receive_text())["token"] == "line 0"
+        event("agentSpeaking", "on")
+        event("clientSpeaking", "on"), words("One moment."), event("clientSpeaking", "off")
+        time.sleep(0.3)
+        assert said == [0]
+        event("agentSpeaking", "off")
+        time.sleep(0.3)
+        assert said == [0]
+        assert json.loads(bot.receive_text())["token"] == "line 1"      # nobody answered: it goes on
