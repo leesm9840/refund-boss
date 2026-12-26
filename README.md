@@ -3,6 +3,8 @@
 **A phone game where you beat three stubborn airline agents by quoting the right passenger rule.**
 Twilio Voice AI Hackathon, Track 2 (Voice-First NPC).
 
+**Play: +1 878 284 8833** (press 0 for a hint). **Watch:** [the demo on YouTube](https://www.youtube.com/watch?v=XHTVZyE_lKE).
+
 Call the number. A game host reads you a case ("your flight from Frankfurt to New York arrived five hours late").
 Then an airline agent picks up, and she would very much like to give you a voucher.
 
