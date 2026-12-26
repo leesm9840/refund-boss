@@ -208,3 +208,10 @@ def test_the_robot_lets_the_agent_finish(c, monkeypatch):
         voice("on"), voice("off")               # a breath without words is not an answer
         time.sleep(0.2)
     assert said == [0]
+
+
+def test_a_dropped_line_comes_back_with_the_plainer_ears(c):
+    r, gid = dial(c)
+    assert 'speechModel="flux"' in r.text
+    again = c.post(f"/next/{gid}", data={"CallStatus": "in-progress"}).text
+    assert "put you back through" in again and 'speechModel="nova-3-general"' in again and "eotThreshold" not in again

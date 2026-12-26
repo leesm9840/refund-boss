@@ -152,3 +152,12 @@ def test_every_written_line_exists():
 
 def test_sentences_stream_early():
     assert list(sentences(["Oh my. I", " do apolog", "ise. Bye"])) == ["Oh my. ", "I do apologise. ", "Bye"]
+
+
+def test_stage_directions_are_never_spoken():
+    from app.game import no_stage_directions, spoken
+    clean = lambda *p: spoken("".join(no_stage_directions(p)))
+    assert clean("*Smir", "ks. Typing.* Fine. (sighs) You ", "*really* did read it [pause].") == "Fine. You really did read it ."
+    assert clean("Chuckle, look, I'm just an agent.") == "look, I'm just an agent."
+    assert clean("Beating me takes work.") == "Beating me takes work."
+    assert clean("Typing. Typing. Hm.") == "Hm."

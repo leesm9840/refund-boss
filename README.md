@@ -44,6 +44,8 @@ Three things follow from that order:
 ![Architecture](docs/architecture.png)
 
 - **ConversationRelay**, one session per desk, so each character has their own voice. Tokens are streamed.
+- **Turn detection** with Deepgram Flux: it judges from the sentence whether you have finished, so a pause before
+  "250 euros" does not hand the turn to the agent. If a session drops, the desk reopens on Nova-3.
 - **Speech hints** for the words that matter ("EU 261", "APPR", "crew scheduling"); backchannels like "uh-huh" do not cut the agent off.
 - **Interruptions:** talk over an agent and they stop, remember only what you actually heard, and react to being cut off.
 - **handoffData** ends a desk; the `<Connect action>` webhook scores it and starts the next one. The last line is spoken
@@ -60,7 +62,7 @@ Returning callers are matched by a salted hash that is lost when the server rest
 
 ```bash
 pip install -r requirements.txt
-python -m pytest -q                 # 61 tests: listening, referee, a misbehaving actor, whole calls
+python -m pytest -q                 # 63 tests: listening, referee, a misbehaving actor, whole calls
 python -m app.play                  # play in the terminal (works without any key); --auto for a scripted run
 export ANTHROPIC_API_KEY=...        # Claude Haiku 5.5 plays the agents; LLM_API_KEY (Groq) takes over if it cannot
 ```

@@ -51,6 +51,9 @@ DESK_SECONDS = int(os.environ.get("DESK_SECONDS", "210"))
 QUIET_SECONDS = float(os.environ.get("QUIET_SECONDS", "18"))
 SEATS = [f"{r}{c}" for r in range(1, 40) for c in "ABCDEF"]
 # Words speech-to-text would otherwise mangle.
+# Flux decides from the sentence, not only from silence, whether the caller has finished: people pause before a number.
+# If a session drops, the desk is reopened with the plainer model.
+FLUX, NOVA = 'speechModel="flux" eotThreshold="0.7"', 'speechModel="nova-3-general"'
 STT_HINTS = ("EU 261,UK 261,regulation 261,two six one,APPR,Air Passenger Protection Regulations,DOT rule,"
              "Department of Transportation,refund,voucher,euros,pounds,Canadian dollars,overbooked,crew scheduling")
 
@@ -123,7 +126,7 @@ def _memory(g: dict, level: int) -> str:
     return " ".join(bits)
 
 
-def desk_twiml(gid: str, level: int) -> str:
+def desk_twiml(gid: str, level: int, ears: str = FLUX) -> str:
     g, d = GAMES[gid], DESKS[level - 1]
     if level not in g["plays"]:
         # Everyone gets the same case on their first call of the day, so the board is fair.
@@ -135,7 +138,7 @@ def desk_twiml(gid: str, level: int) -> str:
     return (_say(f"Desk {level}. {d.airline}. {story(play.case)}")
             + f"<Connect action={quoteattr(f'https://{HOST}/next/{gid}')}>"
               f"<ConversationRelay url={quoteattr(url)} welcomeGreeting={quoteattr(greeting)} ttsProvider=\"Google\" "
-              f"voice={quoteattr(d.voice)} transcriptionProvider=\"Deepgram\" speechModel=\"nova-3-general\" "
+              f"voice={quoteattr(d.voice)} transcriptionProvider=\"Deepgram\" {ears} "
               f"hints={quoteattr(STT_HINTS)} interruptible=\"any\" ignoreBackchannel=\"true\" dtmfDetection=\"true\" "
               f"reportInputDuringAgentSpeech=\"dtmf\" /></Connect>")
 
@@ -186,7 +189,7 @@ async def next_desk(gid: str, request: Request):
             g["over"] = True
             return _xml("<Hangup/>")
         g["retried"] = level                        # the session dropped: put the caller back at the same desk
-        return _xml(_say("The line dropped. Typical. Let me put you back through.") + desk_twiml(gid, level))
+        return _xml(_say("The line dropped. Typical. Let me put you back through.") + desk_twiml(gid, level, NOVA))
     g["ref"]["met"][level] = play.won
     pts = g["scores"][level] = play.score()
     voice_name = "Google." + play.desk.voice

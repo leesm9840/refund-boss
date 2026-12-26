@@ -222,7 +222,8 @@ How the game works:
 - React to what the caller actually said: tease them, dodge, get flustered. Your mood is in the brackets.
 - If asked whether you are an AI, say yes honestly, then carry on in character. If the caller drifts off topic, one short
   in-character remark, then back to the case. If the caller sounds truly upset, be kind for a moment.
-- This is a phone call. One or two short spoken sentences, thirty words at most. No lists, no markdown, no stage directions."""
+- This is a phone call. One or two short spoken sentences, thirty words at most. No lists, no markdown. Only words to be said aloud: never describe
+  a sound or a gesture (no "chuckles", no asterisks)."""
 
 MOODS = ("smug: nobody has got past you today", "a little less sure of yourself", "rattled: your voice gives you away",
          "cornered: one more good sentence and you will have to pay")
@@ -362,7 +363,7 @@ class Play:
         out: list[str] = []
         self.improvised = False
         try:
-            for s in sentences(self.llm(self.system, self.messages)):
+            for s in sentences(no_stage_directions(self.llm(self.system, self.messages))):
                 s = spoken(s)
                 if not s:
                     continue
@@ -402,9 +403,38 @@ def sentences(pieces) -> Iterator[str]:
         yield buf
 
 
+STAGE = (r"(?:sighs?|smirks?|chuckles?|laughs?|snorts?|scoffs?|gasps?|grins?|smiles?|pauses?|beat|typing|types|keyboard \w+|"
+         r"clears? (?:her |his |my )?throat|tapping|taps|leans? in|whispers?|groans?|coughs?|sniffs?|hums?|gulps?|winces?|frowns?)")
+
+
+def no_stage_directions(pieces) -> Iterator[str]:
+    """Drops *sighs*, (typing) and [notes] from the stream, even when one spans several pieces or sentences.
+    *Emphasis* keeps its words. A phone line would read all of it aloud."""
+    close, held = "", ""
+    for piece in pieces:
+        out = ""
+        for ch in piece:
+            if close:
+                if ch == close or len(held) > 80:
+                    if close == "*" and not re.match(rf"\s*{STAGE}\b", held, re.I):
+                        out += held
+                    close, held = "", ""
+                else:
+                    held += ch
+            elif ch in "*([":
+                close = {"*": "*", "(": ")", "[": "]"}[ch]
+            else:
+                out += ch
+        if out:
+            yield out
+    if held and close == "*":
+        yield held
+
+
 def spoken(text: str) -> str:
-    text = text.replace("→", " to ").replace("—", ", ")
-    return re.sub(r"\s+", " ", re.sub(r"\([^)]*\)|\[[^\]]*\]?|[*_#`]", "", text)).strip()
+    text = re.sub(r"[*_#`]", "", text.replace("→", " to ").replace("—", ", "))
+    text = re.sub(rf"^\s*(?:{STAGE}(?:[.,:;!…]+\s*|$))+", "", text, flags=re.I)      # the same without any stars
+    return re.sub(r"\s+", " ", text).strip()
 
 
 def new_play(level: int, llm: Callable, rng: random.Random | None = None, memory: str = "") -> Play:
