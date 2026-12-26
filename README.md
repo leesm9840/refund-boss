@@ -67,7 +67,7 @@ Returning callers are matched by a salted hash that is lost when the server rest
 
 ```bash
 pip install -r requirements.txt
-python -m pytest -q                 # 69 tests: listening, referee, a misbehaving actor, whole calls
+python -m pytest -q                 # 78 tests: listening, referee, a misbehaving actor, whole calls
 python -m app.play                  # play in the terminal (works without any key); --auto for a scripted run
 export ANTHROPIC_API_KEY=...        # Claude Haiku 5.5 plays the agents; LLM_API_KEY (Groq) takes over if it cannot
 ```
