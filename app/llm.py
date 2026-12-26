@@ -17,7 +17,7 @@ def providers() -> list[dict]:
     """The models to try, best first. Free tiers cap requests per model per day, so several models share the work.
     ANTHROPIC_API_KEY puts Claude first (CLAUDE_MODEL, default claude-haiku-5-5). LLM_API_KEY, LLM_BASE_URL and LLM_MODELS
     describe an OpenAI-compatible service (default Groq); LLM2_* an optional further one."""
-    groq = "openai/gpt-oss-120b,qwen/qwen3.8-27b,openai/gpt-oss-20b"
+    groq = "qwen/qwen3.8-27b,openai/gpt-oss-120b,openai/gpt-oss-20b"      # Qwen keeps the characters alive best
     out = []
     if claude := os.environ.get("ANTHROPIC_API_KEY", "").strip():
         out.append({"key": claude, "base": "https://api.anthropic.com/v1",
@@ -82,6 +82,12 @@ def chain_llm(model: str | None = None, transport=None) -> Callable:
                 why.append(f"{name} {type(e).__name__}")
                 RESTING[who] = time.time() + 20
         raise RuntimeError("; ".join(why) or "no model")
+
+    def on_free_model() -> bool:
+        """Would the next line come from a model with a small daily allowance?"""
+        up = [p for p in chain if RESTING.get((p["base"], p["model"]), 0) <= time.time()]
+        return not (up and up[0].get("claude"))
+    call.on_free_model = on_free_model
     return call
 
 

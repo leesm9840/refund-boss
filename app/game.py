@@ -184,6 +184,21 @@ MORE_LINES = {
 }
 
 
+# "Are you a real person?" is answered by the game itself, never by the model: some models say yes.
+HONEST = {1: "No, dear, I am an AI, playing Margo. The voucher record is all mine, though.",
+          2: "Ha, nope, I'm an AI, friend, playing a fella called Dale.",
+          3: "I am an AI, playing Priya. Per policy, I say so when asked."}
+ASKS_IF_AI = re.compile(r"\b(?:are you|you're|you are|you|is this|am i (?:talking|speaking) (?:to|with)|this is)\b[^.?!]{0,25}?"
+                        r"\b(?:(?:real|actual|live|human) (?:person|human|being|agent)|human|robot|bot|a\.?i\.?|artificial|machine|computer|chatbot|recording)\b", re.I)
+SAYS_HUMAN = re.compile(r"\b(?:i'?m|i am|talking to|speaking (?:to|with)|yes,?|as) (?:(?!an? ai\b|not\b)\w+ ){0,3}?(?:real|actual|live|human)\b(?! (?:deal|money|shame|problem|issue|stickler))"
+                        r"|\bhuman to human\b|\b(?:i'?m|i am) (?:not|no) (?:an? )?(?:ai|a\.i\.|robot|bot|machine|computer)\b", re.I)
+
+
+DENIES = re.compile(r"\b(?:does ?n[o']t|do ?n[o']t|won't|will not|can't|cannot) (?:\w+ )?(?:apply|cover|reach)\b|\bnot (?:applicable|covered)\b|"
+                    r"\bwrong (?:rule|book|rulebook|regulation|law)\b", re.I)
+CONFIRMS = re.compile(r"\b(?:right|correct) (?:rule|book|rulebook|regulation|law)\b|\byou(?:'re| are) (?:absolutely |quite )?(?:right|correct)\b|\bthat (?:rule|one) (?:does )?appl(?:y|ies)\b", re.I)
+
+
 def story(case: dict) -> str:
     """One-sentence case recap with no amounts or rule names (the player has to work those out)."""
     route = f"{CITY.get(case['origin'], case['origin'])} to {CITY.get(case['destination'], case['destination'])}"
@@ -376,9 +391,16 @@ class Play:
         return lines[n % len(lines)].format(money=money(winning(self.case)))
 
     def _off_script(self, sentence: str, key: str, said: str) -> bool:
-        """The actor gave in without the referee, or leaked the answer."""
+        """The actor gave in without the referee, leaked the answer, or claimed to be human."""
+        if SAYS_HUMAN.search(sentence.replace("’", "'")):
+            return True
         if key == "correct":
             return False
+        plain = sentence.replace("’", "'")          # the caller must never be steered away from the right answer, or into a wrong one
+        if (key.startswith("partial") or key in ("high", "low", "currency")) and DENIES.search(plain):
+            return True
+        if key == "wrong_rule" and CONFIRMS.search(plain):
+            return True
         if GIVES_IN.search(sentence):
             return True
         f = winning(self.case)
@@ -396,7 +418,18 @@ class Play:
         self.messages.append({"role": "user", "content": f"{said}\n[Referee: {order} Your mood: {MOODS[self.mood]}.{extra}]"})
         out: list[str] = []
         self.improvised = False
+        if ASKS_IF_AI.search(said.replace("’", "'")):
+            out.append(HONEST[self.desk.level])
+            yield out[0]
+            if key == "chat":           # that was the whole question
+                self.messages.append({"role": "assistant", "content": out[0]})
+                return
+        honest = len(out)
+        # Free models have few turns a day, and the written ending is the better one: do not spend a turn on it.
+        thrifty = key in ("correct", "settled") and getattr(self.llm, "on_free_model", lambda: False)()
         try:
+            if thrifty:
+                raise StopIteration
             for s in sentences(no_stage_directions(self.llm(self.system, self.messages))):
                 s = spoken(s)
                 if not s:
@@ -408,11 +441,13 @@ class Play:
                 yield s
                 if len(" ".join(out).split()) > 45:
                     break
+        except StopIteration:
+            pass
         except Exception as e:  # rate limit, timeout, network: the written line keeps the call going
             print("actor failed:", type(e).__name__, str(e)[:200], flush=True)
-        if not out:
+        if len(out) == honest:
             out.append(self.written(key))
-            yield out[0]
+            yield out[-1]
         self.messages.append({"role": "assistant", "content": " ".join(out)})
 
     def cut_off(self, heard: str) -> None:
@@ -468,6 +503,7 @@ def no_stage_directions(pieces) -> Iterator[str]:
 def spoken(text: str) -> str:
     text = re.sub(r"[*_#`]", "", text.replace("→", " to ").replace("—", ", "))
     text = re.sub(rf"^\s*(?:{STAGE}(?:[.,:;!…]+\s*|$))+", "", text, flags=re.I)      # the same without any stars
+    text = re.sub(r"(?<=[a-z][.!?])(?=[A-Z][a-z])", " ", text)
     return re.sub(r"\s+", " ", text).strip()
 
 

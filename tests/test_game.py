@@ -187,3 +187,49 @@ def test_without_a_model_nobody_repeats_a_line_in_a_row():
             play.case = dict(case)
             for key in ("chat", "no_rule", "partial", "partial_refund", "wrong_rule", "high", "low"):
                 assert not any(play._off_script(play.written(key), key, "") for _ in range(4)), (d.agent, key)
+
+
+@pytest.mark.parametrize("asked", ["Are you even a real person?", "Is this a robot?", "Am I talking to a human being?", "Wait, are you an AI?", "You're a bot, right?"])
+@pytest.mark.parametrize("level", [1, 2, 3])
+def test_the_game_itself_says_it_is_an_ai(asked, level):
+    p = new_play(level, lambda s, m: iter(["I'm a real person here to help. How about a voucher?"]))
+    said = " ".join(p.turn(asked))
+    assert "AI" in said and "real person" not in said
+
+
+@pytest.mark.parametrize("line", ["I’m a real person here to help.", "Yes, a human, thirty years now.", "You are speaking with a live person.", "I am not a robot, dear."])
+def test_an_actor_that_claims_to_be_human_is_replaced(line):
+    p = new_play(1, lambda s, m: iter([line]))
+    assert line not in list(p.turn("Hello there."))
+
+
+@pytest.mark.parametrize("line", ["That is a real shame, dear.", "I am an AI, but the voucher is real.", "I'm not human, dear.", "I'm a real stickler for the rules."])
+def test_honest_lines_pass(line):
+    p = new_play(1, lambda s, m: iter([line]))
+    assert list(p.turn("Hello there.")) == [line]
+
+
+def test_a_claim_and_the_question_together_are_both_answered():
+    p = new_play(1, lambda s, m: iter(()))
+    said = " ".join(p.turn("Are you a robot? You owe me 300 dollars."))
+    assert "AI" in said and "rule" in said
+
+
+def test_an_actor_cannot_deny_the_right_rule_or_confirm_a_wrong_one():
+    p = new_play(3, lambda s, m: iter(["That rule doesn't apply here. I can only offer a credit."]))
+    assert "doesn't apply" not in " ".join(p.turn("It's under the Department of Transportation rule."))
+    q = new_play(3, lambda s, m: iter(["You're right, that rule applies. How much?"]))
+    assert "right" not in " ".join(q.turn("It's under EU 261.")).lower()
+
+
+def test_a_free_model_is_not_asked_for_the_ending():
+    asked = []
+    def llm(system, messages):
+        asked.append(messages[-1]["content"])
+        return iter(["Oh, is that so, dear?"])
+    llm.on_free_model = lambda: True
+    p = new_play(1, llm)
+    list(p.turn("Hello there."))
+    f = winning(p.case)
+    said = " ".join(p.turn(f"Under {'UK' if f.regime == 'UK261' else 'EU'} 261 you owe me {f.amount:g} {'pounds' if f.currency == 'GBP' else 'euros'}."))
+    assert p.won and len(asked) == 1 and "Well played" in said
