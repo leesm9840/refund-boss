@@ -20,6 +20,7 @@ def c(monkeypatch):
     for box in (server.GAMES, server.BOARD, server.CALLS, server.KNOWN, server.FIRST_WORDS, server.RING_TRIES):
         box.clear()
     monkeypatch.setattr(server, "LLM_FACTORY", lambda: lambda system, messages: iter(["Oh, please. ", "Take the voucher."]))
+    monkeypatch.setattr(server, "SPEECH_LEAD", 0.05), monkeypatch.setattr(server, "SPEECH_WORD", 0)
     return TestClient(server.app)
 
 
@@ -38,13 +39,14 @@ def prompt(ws, text):
 
 
 def reply(ws):
+    """The agent's next line, or, once the desk is decided, the end message (with the last line in it)."""
     out = ""
     while True:
         m = json.loads(ws.receive_text())
         if m["type"] == "end":
-            return m
+            return {**m, "said": out.strip()}
         out += m["token"]
-        if m["last"]:
+        if m["last"] and m.get("interruptible", True):
             return out.strip()
 
 
@@ -215,3 +217,61 @@ def test_a_dropped_line_comes_back_with_the_plainer_ears(c):
     assert 'speechModel="flux"' in r.text
     again = c.post(f"/next/{gid}", data={"CallStatus": "in-progress"}).text
     assert "put you back through" in again and 'speechModel="nova-3-general"' in again and "eotThreshold" not in again
+
+
+def test_the_referee_rules_before_the_turn_formally_ends(c):
+    _, gid = dial(c)
+    part = lambda ws, t: ws.send_text(json.dumps({"type": "prompt", "voicePrompt": t, "last": False}))
+    with c.websocket_connect(f"/ws/{gid}/1") as ws:
+        words = right(gid).split()
+        for n in range(1, len(words) + 1):      # words still arriving, as interim transcripts
+            part(ws, " ".join(words[:n]))
+        end = reply(ws)                         # no final transcript was ever sent
+        assert end["said"] == "Oh, please. Take the voucher." and json.loads(end["handoffData"])["reason"] == "won"
+    assert len(server.GAMES[gid]["plays"][1].log) == 1
+
+
+def test_a_sentence_that_goes_on_is_not_cut(c, monkeypatch):
+    monkeypatch.setattr(server, "EARLY_QUIET", 0.2)
+    _, gid = dial(c)
+    play = server.GAMES[gid]["plays"][1]
+    with c.websocket_connect(f"/ws/{gid}/1") as ws:
+        for extra in ("", " and", " and I am", " and I am waiting"):
+            ws.send_text(json.dumps({"type": "prompt", "voicePrompt": right(gid) + extra, "last": False}))
+            time.sleep(0.1)
+            assert not play.won
+        assert reply(ws)["type"] == "end" and play.won
+
+
+def test_the_last_line_is_heard_before_the_desk_closes(c, monkeypatch):
+    monkeypatch.setattr(server, "SPEECH_LEAD", 5)
+    _, gid = dial(c)
+    speak = lambda ws, v: ws.send_text(json.dumps({"type": "info", "name": "agentSpeaking", "value": v}))
+    with c.websocket_connect(f"/ws/{gid}/1") as ws:
+        prompt(ws, right(gid))
+        while not json.loads(ws.receive_text())["last"]:
+            pass
+        speak(ws, "on")
+        time.sleep(0.5)
+        spoke_until = time.time()
+        speak(ws, "off")
+        assert json.loads(ws.receive_text())["type"] == "end" and 0.3 < time.time() - spoke_until < 1
+
+
+def test_the_robot_does_not_answer_a_late_transcript(c, monkeypatch):
+    monkeypatch.setenv("RING_TO", "+15551112222")
+    monkeypatch.setattr(server, "ROBOT_WAIT", 0.1)
+    _, gid = dial(c)
+    said = []
+    monkeypatch.setattr(server, "robot_line", lambda play, n: said.append(n) or f"line {n}")
+    with c.websocket_connect("/robot") as bot, c.websocket_connect(f"/ws/{gid}/1"):
+        voice = lambda v: bot.send_text(json.dumps({"type": "info", "name": "clientSpeaking", "value": v}))
+        words = lambda s: bot.send_text(json.dumps({"type": "prompt", "voicePrompt": s, "last": True}))
+        time.sleep(0.15)
+        voice("on"), words("Booking reference?"), voice("off")
+        assert json.loads(bot.receive_text())["token"] == "line 0"
+        words("Please.")
+        time.sleep(0.3)
+        assert said == [0]
+        voice("on"), words("Too low."), voice("off")
+        assert json.loads(bot.receive_text())["token"] == "line 1"

@@ -332,6 +332,13 @@ class Play:
         self.mood = max(0, self.mood - 1)
         return "wrong_rule", "Wrong rule for this flight. Enjoy it. Clue you may give in your own words: " + out["hint"]
 
+    def would_win(self, said: str) -> bool:
+        """The same ruling as judge(), without touching the game. Used on words still arriving from the caller."""
+        h = hear(said, expecting_amount=bool(self.regime))
+        regime = h.regime or self.regime
+        return bool(h.claim and regime and not h.takes_offer and
+                    check_claim(self.case, regime, h.amount, h.currency, h.refund)["verdict"] == "correct")
+
     def _note(self, verdict: str, h, regime: str = "") -> None:
         claim = " ".join(x for x in (regime.replace("_", " "), f"{h.amount:g}" if h.amount else "", h.currency, "refund" if h.refund else "") if x)
         self.log.append({"at": time.time(), "verdict": verdict, "claim": claim})

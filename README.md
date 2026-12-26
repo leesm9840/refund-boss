@@ -15,7 +15,6 @@ Then an airline agent picks up, and she would very much like to give you a vouch
 Each desk has its own voice. Keypad: **0** hint (costs points), **9** skip the desk.
 At the end the host reads your score and you land on the live scoreboard as "Passenger 14C".
 
-
 Take the voucher and you lose the desk. Win it and the host tells you what to remember for a real flight.
 Each agent hears about you from the last one, and if you call again they know your voice: "Oh. It's you again."
 Everyone gets the same cases on their first call of the day, so the board is fair.
@@ -48,8 +47,11 @@ Three things follow from that order:
   "250 euros" does not hand the turn to the agent. If a session drops, the desk reopens on Nova-3.
 - **Speech hints** for the words that matter ("EU 261", "APPR", "crew scheduling"); backchannels like "uh-huh" do not cut the agent off.
 - **Interruptions:** talk over an agent and they stop, remember only what you actually heard, and react to being cut off.
-- **handoffData** ends a desk; the `<Connect action>` webhook scores it and starts the next one. The last line is spoken
-  with `<Say>` in the same voice, so it is never clipped.
+- **handoffData** ends a desk; the `<Connect action>` webhook scores it and starts the next one. Speaker events tell the
+  server when the agent's voice has stopped, so her last line is never clipped.
+- **The referee can rule early.** Interim transcripts (`partialPrompts`) go to the referee, not to the model. Once your words
+  hold the right rule and the right amount and you have gone quiet for half a second, the desk is decided, before the
+  turn has formally ended. Her concession is sent as not interruptible: you earned it.
 - **DTMF** for hints (0) and skips (9). The third hint always gives a sentence that wins, so nobody hangs up stuck.
 - **When things go wrong:** a silent caller gets two nudges, a dropped session returns to the same desk, a desk ends after
   three and a half minutes, and a sleeping server is covered by a fallback TwiML Bin that puts you on hold (`docs/twiml_fallback.xml`).
@@ -62,7 +64,7 @@ Returning callers are matched by a salted hash that is lost when the server rest
 
 ```bash
 pip install -r requirements.txt
-python -m pytest -q                 # 63 tests: listening, referee, a misbehaving actor, whole calls
+python -m pytest -q                 # 67 tests: listening, referee, a misbehaving actor, whole calls
 python -m app.play                  # play in the terminal (works without any key); --auto for a scripted run
 export ANTHROPIC_API_KEY=...        # Claude Haiku 5.5 plays the agents; LLM_API_KEY (Groq) takes over if it cannot
 ```

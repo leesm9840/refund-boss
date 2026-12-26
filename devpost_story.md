@@ -24,7 +24,8 @@ The agents talk about you to each other, and if you call again they remember you
   model get a stage direction to improvise on. It never knows how to hand out a win.
 - **Twilio ConversationRelay**, one session per desk, so each character has their own voice. Replies are streamed sentence
   by sentence. Speech hints help it catch "EU 261" and "APPR". Interruptions stop the agent, who then reacts to being cut
-  off. **handoffData** and the `<Connect action>` webhook carry the caller from desk to desk. **DTMF** gives hints and skips.
+  off. Interim transcripts go to the referee, which can rule the moment
+  the winning sentence is complete. **handoffData** and the `<Connect action>` webhook carry the caller from desk to desk. **DTMF** gives hints and skips.
 - FastAPI and WebSockets, Claude Haiku 5.5 with open models on Groq as backup, signature-checked webhooks, limits per caller and per day.
 
 ## Challenges we ran into
@@ -34,12 +35,17 @@ The agents talk about you to each other, and if you call again they remember you
   Now the referee listens to the caller directly. It also removed a model round trip from every turn.
 - **An actor that goes off script.** Each sentence is checked before it is spoken. If the agent gives in without the
   referee or leaks the answer, the character's own written line is spoken instead.
+- **The best moment was the slowest.** Say the winning sentence and nothing happened for five seconds: the turn had to end,
+  the session had to close, and only then was the concession read out. Now the referee, being plain code, rules on the words
+  as they arrive, and the agent gives in inside the same session, in one uninterruptible line.
+- **Testing by phone.** We built a caller. `/ring` sends a robot, a second ConversationRelay session, to dial the public number
+  and play all three desks. It cuts in on purpose once per game. It found the pauses, the clipped sentences and an agent who said "smirks" aloud.
 - **Dead air.** Rate limits, silence, dropped sessions and a sleeping server each have a spoken answer. The last one puts you on hold, which suits an airline.
 
 ## Accomplishments that we're proud of
 
 You can lose by being polite. Accept the voucher and Margo thanks you for keeping her record intact.
-63 tests cover every case, including an actor that tries to give the money away.
+67 tests cover every case, including an actor that tries to give the money away.
 
 ## What we learned
 
